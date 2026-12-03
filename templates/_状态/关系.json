@@ -1,0 +1,30 @@
+{
+  "_meta": {
+    "schema": 1,
+    "rev": 0,
+    "updatedAt": null,
+    "updatedBy": null,
+    "lastKey": null,
+    "lastSettledSession": null,
+    "lastSettledDay": null,
+    "settled": [],
+    "evidenceSnapshot": null
+  },
+  "state": {
+    "affection": 0,
+    "stage": "陌生",
+    "branch": null,
+    "pending": null,
+    "pendingPhase": null,
+    "pendingAttempts": 0,
+    "pendingClose": null
+  },
+  "dynamics": {
+    "decay": 0.05,
+    "approach": 1,
+    "revive": 1,
+    "persistence": 1
+  },
+  "trail": [],
+  "milestones": []
+}
