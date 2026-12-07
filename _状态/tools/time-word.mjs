@@ -2,7 +2,7 @@
  * time-word.mjs —— 「怎么说那天」的唯一一处实现
  *
  * 3.9 时间粒度衰减：
- *   ≤2 天精确「今天」/「昨天」／3-7 天到「前两天」／8-30 天「前阵子」／>30 天不写时间词。
+ *   ≤2 天精确「今天」/「昨天」／差 2–3 天「前两天」、4–7 天「几天前」／8-30 天「前阵子」／>30 天不写时间词。
  *
  * 为什么单独立成一个模块：
  *   · 常驻层渲染（`render-2.mjs`）和发布快照的读取端（`runtime/view.mjs`）
@@ -40,7 +40,8 @@ export function timeWord(ts, now) {
   const d = dayOf(now) - dayOf(t);
   if (d <= 0) return '今天';
   if (d === 1) return '昨天';
-  if (d <= 7) return '前两天';
+  if (d <= 3) return '前两天';
+  if (d <= 7) return '几天前';
   if (d <= 30) return '前阵子';
   return null;                                   // >30 天：不写时间词
 }

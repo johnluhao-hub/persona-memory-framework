@@ -163,9 +163,27 @@ export const REVIEW_CONTRACT='short-hook-v1';
 
 export const GROUP_MACHINE_REASON='Group draft admitted by machine checks; no independent review required.';
 
-// Routing after validation. Only factual anchor fields take part in narrator matching.
+export const MAIN_MACHINE_REASON='Main library routine draft admitted by machine checks; no independent review required.';
+
+function mainNeedsReview(draft){
+  if(draft.schema!==3||draft.relation?.delta!==0||draft.patterns?.length||draft.observations?.length||draft.aboutYou?.length)return true;
+  return draft.events.some(({memory:m})=>{
+    if(!m)return false;
+    if(m.attitude==='same'||m.attitude==='changed'||!m.evidence||m.evidence.confirmed===true||m.evidence.corrected===true)return true;
+    const a=m.anchors;if(!a||a.schema!==2)return true;
+    const facts=[a.event,...a.details,a.warm,a.keywords.event].join('\n');
+    // Uncertain first-person factual agency is routed to review. The user's own quoted speech is distinct.
+    const narration=facts.replace(/“[^”\n]*”|「[^」\n]*」|‘[^’\n]*’|"[^"\n]*"/gu,'').replace(/(他|她|用户|主人)(?:曾经|刚刚|又)?(?:告诉|提醒|询问|问|送给|送|给)我/gu,'$1').replace(/(他|她|用户|主人)(?:跟|对|向)我(?=[说讲提聊])/gu,'$1');
+    const agency=narration.replace(/(?:我|咱)(?:觉得|听着|看着|挺喜欢|很喜欢|喜欢|印象里|有点好奇)/gu,'');
+    if(/我|咱|助手|本人|本鱼|本鲸|\b(?:I|we|assistant)\b/iu.test(agency))return true;
+    return /答应|承诺|保证替|约好|替(?:他|她|你)|帮(?:他|她|你).{0,12}(?:提交|完成|发送|订好|做好|交付)|交付|承接|promis(?:e|ed)|deliver(?:ed)?/iu.test([narration,a.attitude,a.keywords.attitude].join('\n'));
+  });
+}
+
+// Routing after validation. Group admission retains its own speaker checks.
 export function needsIndependentReview(batch,draft,{personaText='',personaPresets=[]}={}){
-  if(batch.transport?.kind!=='qq-channel'||batch.transport.group!==true)return true;
+  if(!batch.transport||batch.transport.kind==='qq-owner-private')return mainNeedsReview(draft);
+  if(batch.transport.kind!=='qq-channel'||batch.transport.group!==true)return true;
   const memories=draft.events.filter(e=>e.memory);
   if(!memories.length)return false;
   const aliases=['deepseek',...personaPresets,

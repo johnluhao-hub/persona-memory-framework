@@ -309,13 +309,14 @@ async function observedHarness(mode){
     return {config:mode==='policy-mismatch'?{...route,reasoningEffort:'high'}:route,async *stream(options){
       calls++;assert.deepEqual(options.tools,[]);yield {type:'reasoning-delta',text:'synthetic secret reasoning'};
       if(mode==='max-tokens'){yield {type:'finish',reason:{kind:'max-tokens'}};return;}
-      const value=options.system.includes('独立的语义复核')?{accept:true,reason:'synthetic review'}:{schema:3,review:'synthetic no-op',events:[],patterns:[],observations:[],relation:{delta:0,why:'no relation evidence',citations:[]}};
+      const {seq,quoteRef}=JSON.parse(options.messages[0].content[0].text).citationCatalog?.rows?.[0]??{};
+      const value=options.system.includes('独立的语义复核')?{accept:true,reason:'synthetic review'}:{schema:3,review:'synthetic observation',aboutYou:[{key:'source-checking',trait:'习惯核对来源。',incident:'模拟核对',polarity:'support',citations:[{seq,quoteRef}]}],events:[],patterns:[],observations:[],relation:{delta:0,why:'no relation evidence',citations:[]}};
       yield {type:'text-delta',text:mode==='invalid-json'?'{invalid':JSON.stringify(value)};
       yield {type:'usage',usage:{inputTokens:100,outputTokens:20,reasoningTokens:10}};
       yield {type:'finish',reason:{kind:'stop'}};
     }};
   }}};
-  const agent={id:SID,session:{header:{cwd:f.root,agentPreset:'gentle'}}};
+  const agent={id:SID,session:{header:{cwd:f.root,agentPreset:'gentle'},surface:{nodes:f.events.filter(e=>Number.isInteger(e.seq)).map(e=>e.seq)},eventAt:seq=>f.events.find(e=>e.seq===seq)}};
   const adapter=applyAdapter(ctx,{root:f.root,backgroundDelayMs:600000,createUserMessage:m=>({...m,role:'user'})});
   let injected;
   try{

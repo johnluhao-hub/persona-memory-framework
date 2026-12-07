@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import {memoryCommand,formatMemory} from './memory-management.mjs';
 import {setReconstruction,reconstructionStatus,reconstructionPlan,revokeRepresentation,setWarmOverride,setAnchorTier,retryReconstruction,requestCapacity,stageReconstruction,queueReconstruction,setReconstructionBudget,migrateReconstructionReview} from './runtime/reconstruction-jobs.mjs';
 import {publicContext} from './runtime/reconstruction.mjs';
 import {repairQQEvidence} from './runtime/qq-evidence-repair.mjs';
@@ -26,6 +27,11 @@ const [command,...args]=process.argv.slice(2);
 try{
   let result,outputText=null;
   if(command==='init')result=initialize(root,{personaPresets:args});
+  else if(command==='memory'){
+    const jsonMode=args.includes('--json');
+    result=memoryCommand(root,args);
+    if(!jsonMode)outputText=formatMemory(result);
+  }
   else if(command==='reconstruction'){
     const [action,...rest]=args;
     if(action==='status'&&!rest.length)result=reconstructionStatus(root);
@@ -163,6 +169,6 @@ try{
       const next=raw.split('\n').filter(l=>!new RegExp('reflection '+escaped+'@').test(l)).join('\n');
       return commit(root,{key:'suspend:'+key+':'+Date.now(),changes:{[p]:json(r),[a]:next}});
     });
-  }else throw Error('commands: inspect [--session UUID] [--limit N] [--text|--html] | doctor [--deep] | publication [--bundle HASH] [--limit 1-20] [--text] | compact-journal [--dry-run|--apply] | source open/refs/search | relation history | budget [--limit N] | usage [--day YYYY-MM-DD] | init <preset...> | workspace list/add/enable/disable | status | discover | recover | context | index [--rebuild] | retry <batchId> [--discard-draft] | suspend <key>');
+  }else throw Error('commands: memory list|show|hide|unhide [--json] | inspect [--session UUID] [--limit N] [--text|--html] | doctor [--deep] | publication [--bundle HASH] [--limit 1-20] [--text] | compact-journal [--dry-run|--apply] | source open/refs/search | relation history | budget [--limit N] | usage [--day YYYY-MM-DD] | init <preset...> | workspace list/add/enable/disable | status | discover | recover | context | index [--rebuild] | retry <batchId> [--discard-draft] | suspend <key>');
   console.log(outputText===null?json(result):outputText);
 }catch(e){console.error(e.code??'ERROR',e.message);process.exitCode=1;}

@@ -198,3 +198,15 @@ test('local mentions use only original human evidence, current or recent picks, 
   assert.deepEqual(changed[1].mentionBatches,[batch.id]);
   assert.equal(changed[0].repeats,undefined);
 });
+
+test('owner working memory supplies a reusable incident ref without loading unrelated archives',async()=>{
+  const old={...memory(7),incident:'incident 7'},other={...memory(8),incident:'incident 8'};
+  const s=snapshot([old,other]);s.publishedIds=[old.id];s.incidentLabels={[old.incidentId]:old.incident,[other.incidentId]:other.incident};
+  const plain={...batch,messages:[{seq:1,role:'user',text:'我改了通勤方式。'}]};
+  const result=await runMaintenancePhase('generation',{batch:plain,snapshot:s,persona:'p'},async request=>{
+    assert.deepEqual(request.input.incidentCatalog.rows.map(x=>x.incident),[old.incident]);assert.deepEqual(request.input.existingMemories,[]);
+    return {events:[{incidentRef:request.input.incidentCatalog.rows[0].ref,memory:null}]};
+  });
+  assert.equal(result.events[0].incident,old.incident);
+  assert.deepEqual(JSON.parse(modelInput({batch:plain,snapshot:{...s,ownerLibrary:false},persona:'p'})).incidentCatalog.rows,[]);
+});

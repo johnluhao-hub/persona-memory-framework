@@ -17,6 +17,7 @@ const hash = (p) => createHash('sha256').update(fs.readFileSync(p)).digest('hex'
 const save = (p, value) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, value); };
 function fixture() {
   const src = path.join(TEMP, 'source-' + ++counter);
+  save(path.join(src,'scripts/demo.mjs'),fs.readFileSync(path.join(ROOT,'scripts/demo.mjs')));
   fs.cpSync(path.join(ROOT, '_状态/tools'), path.join(src, '_状态/tools'), { recursive: true });
   fs.cpSync(path.join(ROOT, '_状态/tests'), path.join(src, '_状态/tests'), { recursive: true });
   save(path.join(src,'_状态/04-元规则/工作交接.md'),fs.readFileSync(path.join(ROOT,'_状态/04-元规则/工作交接.md')));

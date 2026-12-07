@@ -62,7 +62,7 @@ export function validateRepresentations(db){
     if(!Array.isArray(db.anchorTierHistory))throw Error('invalid anchor tier history');
     const prior=new Map();
     for(const row of db.anchorTierHistory){
-      if(!row||row.libraryId!==db.libraryId||!row.entryId||!HEX.test(row.sourceHash??'')||!HEX.test(row.admissionHash??'')||
+      if(!row||row.libraryId!==db.libraryId||!row.entryId||!HEX.test(row.sourceHash??'')||!(row.legacySource===true ? row.admissionHash===null&&[null,'hidden'].includes(row.tier) : HEX.test(row.admissionHash??''))||
         !(row.tier===null||row.tier==='hidden'?row.representationId===null:Object.hasOwn(tiers,row.tier)&&HEX.test(row.representationId??''))||
         ![row.author,row.reason].every(s=>typeof s==='string'&&s.trim())||!Number.isFinite(Date.parse(row.at)))throw Error('invalid anchor tier decision');
       const {id,...body}=row;
@@ -79,6 +79,10 @@ export function pinnedAnchorView(entry,db){
   const sourceHash=semanticHash(entry);
   const pin=db.anchorTierHistory.findLast(r=>r.entryId===entry.id&&r.sourceHash===sourceHash&&r.libraryId===db.libraryId);
   if(!pin?.tier)return null;
+  if(pin.legacySource===true){
+    if(entry.anchors||entry.anchorAdmission||pin.tier!=='hidden')throw Error('invalid legacy withdrawal');
+    return {tier:'hidden',text:null,sourceHash,representationId:null,decisionId:pin.id};
+  }
   const anchored=anchorVariants(entry,sourceHash,db.libraryId);
   if(!anchored||pin.admissionHash!==entry.anchorAdmission.entryHash)throw Error('pinned anchor admission mismatch');
   if(pin.tier==='hidden')return {tier:'hidden',text:null,sourceHash,representationId:null,decisionId:pin.id};
@@ -107,9 +111,10 @@ export function decorateEntries(entries,db,now,libraryId=db?.libraryId){
   if(db)validateRepresentations(db);
   const timezone=db?.timezone??POLICY.timezone;
   return entries.map(e=>{
-    if(!e.id||String(e.id).startsWith('about-him-'))return e;
+    if(!e.id)return e;
     const pin=pinnedAnchorView(e,db);
-    if(pin?.tier==='hidden')return null;
+    if(pin?.tier==='hidden'||e.tier==='hidden')return null;
+    if(String(e.id).startsWith('about-him-'))return e;
     if(pin){
       // Keep forbidden tiers out of the persisted pool and shards themselves.
       const {anchors,anchorAdmission,anchorHold,...original}=e;
@@ -147,13 +152,15 @@ export function validateExpression(item){
 export function resolveExpression(item,now,{capacity=false}={}){
   if(!item.granularity)return item;
   validateExpression(item);const g=item.granularity,a=ageTier(g.evidenceAt,now,g.timezone);
-  if(g.method==='pinned-anchor')return {...item,text:g.hotText,occurredAt:g.eventAt,expression:{sourceEntryId:g.sourceEntryId,representationId:g.representationId,
+  // A revised impression describes the newer evidence. Keep the original event date in its capsule.
+  const occurredAt=(item.revisionOf||item.attitudeVersion>1)?g.evidenceAt:g.eventAt;
+  if(g.method==='pinned-anchor')return {...item,text:g.hotText,occurredAt,expression:{sourceEntryId:g.sourceEntryId,representationId:g.representationId,
     targetTier:a.tier,effectiveTier:g.pinnedTier,action:g.pinnedTier==='hot'?'ORIGINAL':'REWRITE',method:g.method,reason:'pinned-reviewed-tier',decisionId:g.decisionId,
     charsSaved:g.originalChars-chars(g.hotText),overdue:false,capacity:false,modelCallsPerFade:0}};
   const eligible=g.variants.filter(v=>v.id!==g.suspendedWarmId&&a.tier&&(capacity||tiers[v.tier]<=tiers[a.tier]));
   const chosen=eligible.sort((a,b)=>tiers[b.tier]-tiers[a.tier]).at(0);
   const effective=chosen?.tier??'hot';
-  return {...item,text:chosen?.text??g.hotText,occurredAt:g.eventAt,
+  return {...item,text:chosen?.text??g.hotText,occurredAt,
     expression:{sourceEntryId:g.sourceEntryId,representationId:chosen?.id??null,targetTier:a.tier,effectiveTier:effective,action:chosen?.action??'ORIGINAL',charsSaved:chars(g.hotText)-chars(chosen?.text??g.hotText),
       overdue:!!a.tier&&tiers[effective]<tiers[a.tier],reason:a.reason??(a.tier==='warm'&&!chosen&&g.suspendedWarmId?'suspended-warm-original':chosen?(isAnchorMethod(g.method)?(g.method==='anchor-keywords'?'admission-reviewed-keywords':'admission-reviewed-prefix'):'reviewed'):'original-approved'),...(isAnchorMethod(g.method)?{method:g.method,anchorChars:chars(g.anchorText),overTarget:chars(chosen?.text??g.hotText)>(effective==='cold'?45:effective==='warm'?80:250),modelCallsPerFade:0}:{}),capacity:capacity&&!!chosen&&tiers[effective]>tiers[a.tier]}};
 }

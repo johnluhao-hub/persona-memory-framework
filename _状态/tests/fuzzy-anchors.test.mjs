@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';import {zstdCompressSync} from 'node:zlib';import {spawnSync} from 'node:child_process';
 import {validateAnchors,validateAnchorDecision,anchorPreview,anchorReviewTargets,admitAnchors,anchoredEntry,ANCHOR_DRAFT_SCHEMA,ANCHOR_DRAFT_GUIDE,ANCHOR_REVIEW_GUIDE} from '../tools/runtime/fuzzy-anchors.mjs';
-import {validateDraft,reduce} from '../tools/runtime/domain.mjs';
+import {memoryCommand,formatMemory} from '../tools/memory-management.mjs';
+import {validateDraft,reduce,composeView} from '../tools/runtime/domain.mjs';
 import {validateVerdict,validateGroundedVerdict} from '../tools/runtime/maintenance-output.mjs';
 import {runMaintenancePhase} from '../tools/runtime/maintenance-flow.mjs';
 import {DRAFT_SYSTEM,REVIEW_SYSTEM} from '../tools/runtime/prompts.mjs';
@@ -18,6 +19,48 @@ import {fileURLToPath} from 'node:url';
 import {doctor} from '../tools/runtime/diagnostics.mjs';
 import {resolveGeneratedAnchorText} from '../tools/runtime/maintenance-output.mjs';
 const entries=root=>fs.readFileSync(root+'/库/②模糊/条目.jsonl','utf8').split(/\r?\n/).filter(Boolean).map(s=>JSON.parse(s));
+
+test('only the latest visible attitude can enter the resident pool, coverage and shards after 24 hours',()=>{
+  const now=Date.parse('2031-01-04T12:00:00Z'),at=new Date(now-2*DAY).toISOString();
+  const row=(id,version,text)=>({id,incidentId:'drink',attitudeVersion:version,text,type:'shi',arousal:'中',direction:'亮',createdAt:at,lastSeen:at});
+  const old=row('old',1,'他晚上喝咖啡。'),recent=row('new',2,'他晚上改喝茶。');
+  const others=Array.from({length:16},(_,i)=>({...row('other-'+i,1,'其他经历'+i+'。'),incidentId:'other-'+i}));
+  const rows=[recent,...others,old],bytes=JSON.stringify(rows);
+  for(let seed=0;seed<48;seed++){
+    const v=composeView({entries:rows,now,seed});
+    assert.ok(!v.picked.some(p=>p.entry.id==='old'));
+    assert.ok(v.view.pool.some(e=>e.entryId==='new'));
+    assert.ok(!JSON.stringify([v.view,v.shards]).includes(old.text));
+  }
+  assert.equal(JSON.stringify(rows),bytes);
+  const hidden=composeView({entries:[{...recent,tier:'hidden'},old],now,seed:2});
+  assert.equal(hidden.picked[0].entry.id,'old');
+});
+
+test('memory management resolves prefixes, shows approved variants and restores the prior tier without editing the ledger',async()=>{
+  const f=fixture();
+  await drain(f.root,{author,generatedDraftSchema:ANCHOR_DRAFT_SCHEMA,generate:async()=>currentDraft(),review:async()=>keywordVerdict()});
+  const e=entries(f.root)[0],ledger=f.root+'/库/②模糊/条目.jsonl',original=fs.readFileSync(ledger);
+  const run=(...args)=>memoryCommand(f.root,args),id=e.id.slice(0,11);
+  const show=run('show',id);assert.equal(show.id,e.id);assert.equal(show.tiers.hot,e.text);assert.equal(show.tiers.warm,e.anchors.warm);
+  assert.equal(show.citations[0].seq,1);assert.equal(show.citations[0].quote,'送你一只木鲸');
+  assert.equal(show.repeats,e.repeats);assert.equal(show.lastPickedAt,e.lastPickedAt);
+  assert.equal(run('list','--query','木鲸','--limit','1','--json').rows.length,1);
+  setAnchorTier(f.root,e.id,{tier:'hot',sourceHash:semanticHash(e),reason:'synthetic pin',author});
+  const hide=run('hide',id,'--reason','隐藏合成经历');
+  assert.ok(hide.decisionId);assert.equal(run('list').total,0);assert.equal(run('list','--include-hidden').rows[0].tier,'hidden');
+  assert.match(formatMemory(run('show',id)),/原始引文[\s\S]*#1[\s\S]*qq_memory_recall/);
+  assert.equal(run('hide',id,'--reason','重复请求').unchanged,true);
+  assert.equal(run('unhide',id,'--reason','恢复合成经历','--author','test-person').tier,'hot');
+  assert.equal(run('unhide',id,'--reason','重复请求').unchanged,true);
+  assert.deepEqual(fs.readFileSync(ledger),original);
+  assert.throws(()=>run('hide',id),/reason/);assert.throws(()=>run('show','absent'),/找不到/);
+  const older={id:'legacy-001',text:'虚构旧记录。',type:'shi'},other={...older,id:'legacy-002'};
+  commit(f.root,{key:'fixture-add-legacy',changes:{'库/②模糊/条目.jsonl':original.toString()+JSON.stringify(older)+'\n'+JSON.stringify(other)+'\n'}});
+  assert.throws(()=>run('show','legacy-'),/多条/);assert.equal(run('show',older.id).tiers.cold,null);
+  run('hide',older.id,'--reason','旧格式撤下');assert.equal(run('show',older.id).tier,'hidden');
+  run('unhide',older.id,'--reason','旧格式恢复');assert.equal(run('show',older.id).tier,'hot');
+});
 
 const DAY=86400000,NOW=Date.now()+10*DAY,author='codex-synthetic/anchor-tests';
 const parts=()=>({schema:1,event:'他送我一只木鲸。',attitude:'我有点喜欢，也舍不得收起来。',details:['我们在窗边看木纹。','旁边放着蓝色丝带。']});

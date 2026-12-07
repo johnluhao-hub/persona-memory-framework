@@ -1,7 +1,17 @@
 {
-  "version": "v0.11.33-20261203-通用人格波动模板",
-  "gitHead": null,
+  "version": "v0.11.36-20261207-日常记忆定稿模板",
+  "gitHead": "dcd313ed87bc6601507bef3858033ff00d83e320",
   "files": [
+    {
+      "path": "scripts/demo.mjs",
+      "sha256": "1c47f3b0e84026159018ae52e13d46eaeba30f6823cc18ba8c855bcf52680217",
+      "mode": "copy"
+    },
+    {
+      "path": "_状态/tools/memory-management.mjs",
+      "sha256": "4ad9544d9f51137c960d3a6b442d54a96ab95931e6f94654d737794260cd30aa",
+      "mode": "copy"
+    },
     {
       "path": "_状态/tools/runtime/publication-audit.mjs",
       "sha256": "e4cc0acce93e2cf0e305c2d7fe2338d122ac7e2ba9b15728f2e95877ad20045f",
@@ -34,7 +44,7 @@
     },
     {
       "path": "_状态/tests/fuzzy-anchors.test.mjs",
-      "sha256": "7584b97ce0bb1b96ce20d4e93711c316b9b80f31d0c6308b765a6d26ec493304",
+      "sha256": "5c119d0dfe9438da5c29adf276113806fe3f27a7c35c265e6ff895b0abc59dbe",
       "mode": "copy"
     },
     {
@@ -49,12 +59,12 @@
     },
     {
       "path": "_状态/tools/runtime/runtime-policy-view.mjs",
-      "sha256": "cf360ff673888f744afcada1202a5507f9cfc4578dc68d238e29e8c5f984e53c",
+      "sha256": "9f8d59b12e96ecb805007973637b08388ff2cee9e8443293805fcbad9bfe14b8",
       "mode": "copy"
     },
     {
       "path": "_状态/tests/direction-correction.test.mjs",
-      "sha256": "5067c4eeb7406af50ebf123aed401997e6b0109344d289ae829850239b7cfd22",
+      "sha256": "7a6f2b785b8f6615c0ada132370db314524c737c8997d1702eda7325bdee8321",
       "mode": "copy"
     },
     {
@@ -259,12 +269,12 @@
     },
     {
       "path": "_状态/tools/time-word.mjs",
-      "sha256": "e7ba3c510e469259c97a6154de816d877471d5fcb1f61e9a6bacbbbede61e9e6",
+      "sha256": "121c0f6235c1ca36e0070243cd27cadaaa06c2ae1a6eeb037b3df9ae72bf8026",
       "mode": "copy"
     },
     {
       "path": "_状态/tools/persona-runtime.mjs",
-      "sha256": "b3ca2830988092d0d37982314a8ee05e9d2d6bf8e3602acc70fb0933ea01e6fe",
+      "sha256": "0b33fa307442689365d2d2318e35f10f130c09fe98298d4c66bf0ae376464b7d",
       "mode": "copy"
     },
     {
@@ -284,17 +294,17 @@
     },
     {
       "path": "_状态/tools/runtime/reconstruction.mjs",
-      "sha256": "9115ddc8abdeda004ab152c099953c9eaa599d14ef6473cf4c2f67208074d766",
+      "sha256": "4aa62e0624eaa4976a1ab077a1625cc431b9cfe8290e714aaafd7f7173945c97",
       "mode": "copy"
     },
     {
       "path": "_状态/tools/runtime/reconstruction-jobs.mjs",
-      "sha256": "83b7005c88ee84839697ae23560c6f5419c75e6f8ff6231e8f98a94138e91142",
+      "sha256": "708a0d480e91f58d544e649b297a47820064fa0956e345f60dc6be45a3d5d0c9",
       "mode": "copy"
     },
     {
       "path": "_状态/tests/reconstruction.test.mjs",
-      "sha256": "4dc6c2fe22a0d2bc5b050ac4eab3504a1649f56f50722395231e79eb4a0914e8",
+      "sha256": "aa3e9a48b9f31797baef4e6c6ee8c6f6c9cf5066f0c6406eba56a5e6b1992306",
       "mode": "copy"
     },
     {
@@ -379,22 +389,22 @@
     },
     {
       "path": "_状态/tools/runtime/domain.mjs",
-      "sha256": "6afd871657dd6d7e581320b9a4acea78bb6cd12ccfc10fa83ffb2719e25160ad",
+      "sha256": "cea95fce7a0a1dfad1f9960685c5c78fdc4b5bdb24870d2467111ff6917dd2a3",
       "mode": "copy"
     },
     {
       "path": "_状态/tools/runtime/scheduler.mjs",
-      "sha256": "8059ac3df6e8eb323456d38d0c67749db6595149d542ddb7a9a181fa13327821",
+      "sha256": "b49dccf3aecfae5d43a618dc85e9b76b92c3976ea7abff83356c383230217693",
       "mode": "copy"
     },
     {
       "path": "_状态/tools/runtime/prompts.mjs",
-      "sha256": "28f500e653cbcb84f7e99d9f5519d2aa4730c60945cd2a184df7517509647592",
+      "sha256": "ee052ab462aea2d5636f55b4dbde0a1df7d7fd5ff10c296879f7c08cd9601be8",
       "mode": "copy"
     },
     {
       "path": "_状态/tools/runtime/maintenance-output.mjs",
-      "sha256": "0caab22a930ab5af95b621f0369983d606614dd550a74d55427bf8ce5ce82acf",
+      "sha256": "5dfffb6672b7b63169f355e52ff0be129cb066611b229af077cc3e86c13ea80b",
       "mode": "copy"
     },
     {
@@ -404,7 +414,7 @@
     },
     {
       "path": "_状态/tools/runtime/maintenance-flow.mjs",
-      "sha256": "e23b2b82e9f54d71e2c39c1424ec1236b3ff839ce6cdbcbc1592de8624f8d672",
+      "sha256": "2dbed4f4f63e92f08633f3149cc70708fad66428d286532518e0ae9f51b30041",
       "mode": "copy"
     },
     {
@@ -414,7 +424,7 @@
     },
     {
       "path": "_状态/tools/runtime/dsh-adapter.mjs",
-      "sha256": "1853319813541c3846f6d2b6ef0045d59ff8c781b525f65be12e2fd387be2568",
+      "sha256": "1b2490c632e61e8d27c87fde8e2030f96983bf00e960c85033ae17945500b691",
       "mode": "copy"
     },
     {
@@ -499,7 +509,7 @@
     },
     {
       "path": "_状态/tools/runtime/qq-recall.mjs",
-      "sha256": "981b41ba7e2fda8d8296d5653ec198a42e538dfadf896b54583cd479a834a74d",
+      "sha256": "02e049197fd81ec061c42637cc72081229da8d0ee8f9a35840b00658574abd79",
       "mode": "copy"
     },
     {
@@ -519,7 +529,7 @@
     },
     {
       "path": "_状态/tests/qq-channel.test.mjs",
-      "sha256": "85048475c5ba2cad3df8f04ff0f6d07611dd31c152c0853277123c8dc916090c",
+      "sha256": "90d506f3e56e8b20d3eb2fc7380dcd85c4c424100bfda455d5c5dd4d6c3ddfc5",
       "mode": "copy"
     },
     {
@@ -549,7 +559,7 @@
     },
     {
       "path": "_状态/tests/runtime.test.mjs",
-      "sha256": "7bba2d5b830b9272c783f2d0f5d39ada81ab1d1474b1ad1bdd105497ca05fbf3",
+      "sha256": "1042991d0f8f00bf5df788f707f63eb84b28112fb0f52d53e20f918c24b93ddb",
       "mode": "copy"
     },
     {
@@ -574,12 +584,12 @@
     },
     {
       "path": "_状态/tests/incremental-maintenance.test.mjs",
-      "sha256": "6e4f394325c8755944386d3929594b0f5d3059c1715512c65faf3ea90f8577a5",
+      "sha256": "f676ce9c17e9cabd71b4d23a8004931d5a7e562e4e008cbc68d54e3e3543cea7",
       "mode": "copy"
     },
     {
       "path": "_状态/tests/observability.test.mjs",
-      "sha256": "7338500461a1153c64dc0489dbb83cdbdd23c338c24e8bb5d4a2e07f15380eff",
+      "sha256": "53e1798734d408522cded64aa80b306f79875bc8471d1ee0d9f936d7f2d785e7",
       "mode": "copy"
     },
     {
@@ -634,7 +644,7 @@
     },
     {
       "path": "_状态/tests/workspaces.test.mjs",
-      "sha256": "3ec34df85541c17ff56f02268bbb9d386574c4e4430d9e7b81d13cc84139fd82",
+      "sha256": "a6d37c1fdc4c714e39fdf92f69f79331562f970886a98eb24ff0bd6f2e58e448",
       "mode": "copy"
     },
     {
@@ -644,7 +654,7 @@
     },
     {
       "path": "_状态/tests/view-continuity.test.mjs",
-      "sha256": "7f30d64525efd6469c49739b188642842dfea73ae3e887e775630def8f0cddd1",
+      "sha256": "ab296038870cc3884bc02c3dd8db0a3b2418941c0ab1f9636302b5a2424c66c3",
       "mode": "copy"
     },
     {
@@ -709,7 +719,7 @@
     },
     {
       "path": "框架基线/create-pure-baseline.mjs",
-      "sha256": "ef3752356916d209d079f6251a12efece62da16c6ddb2458e175714aecb900c8",
+      "sha256": "e32cda5d07c73c082d8f4b5be08103440aba2021a1739eabe3eb7e57868ab59d",
       "mode": "copy"
     },
     {
@@ -719,12 +729,12 @@
     },
     {
       "path": "框架基线/pure-templates.mjs",
-      "sha256": "0245919c9b8ef3690cd54404a852595771cded0f33be94ce9a15809daf8a2f36",
+      "sha256": "644b76454eb070f356956bee81fca940b3e097b18b345f40f6bc915a21625ab1",
       "mode": "copy"
     },
     {
       "path": "框架基线/pure-baseline.test.mjs",
-      "sha256": "d32d24e91569c7bf8a7370011a55a921656b85ef8ea3441a93b569cdcd8f2d4e",
+      "sha256": "97b33ed8164440e3f22e6ae362dc6dd397698dc3299e28c0e666e0943d1385c3",
       "mode": "copy"
     },
     {
@@ -739,7 +749,7 @@
     },
     {
       "path": "平台适配/DSH/运行时使用说明.md",
-      "sha256": "7bbac0b7c12dfde71d8c4f878c4e331f6fd17db5de438e91aabf99fff13b2597",
+      "sha256": "a82f07278de1f8f3861b039ac490977ee58eb3d64be20640849413e1fbf922de",
       "mode": "template-input"
     }
   ]

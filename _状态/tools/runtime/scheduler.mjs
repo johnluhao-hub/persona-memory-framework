@@ -12,7 +12,7 @@ import {reduce,validateDraft,validateObservations,validateHistoryReferences,init
 import {snapshot as sessionSnapshot,persistIndex as persistSessionIndex} from './session-index.mjs';
 import {sourceFiles,duplicateSourceIds,batchEnabled,workspaceBindings,isOwnerLibrary} from './workspaces.mjs';
 import {syncFilm} from './film-sync.mjs';
-import {GROUP_MACHINE_REASON,needsIndependentReview,REVIEW_CONTRACT,validateVerdict} from './maintenance-output.mjs';
+import {GROUP_MACHINE_REASON,MAIN_MACHINE_REASON,needsIndependentReview,REVIEW_CONTRACT,validateVerdict} from './maintenance-output.mjs';
 import {incidentLabels} from './maintenance-context.mjs';
 import {reconstructionStore} from './reconstruction-jobs.mjs';
 import {pinnedAnchorView,REPRESENTATIONS} from './reconstruction.mjs';
@@ -368,7 +368,7 @@ export async function drain(root,{generate,review,cacheContext,groupPersona,gene
         try{
           validateDraft(batch,accepted.draft,admission);
           verdict=validateVerdict(accepted.verdict,{draft:accepted.draft});
-          if(verdict.reason!==GROUP_MACHINE_REASON||!needsModel(accepted.draft))draft=accepted.draft;
+          if(![GROUP_MACHINE_REASON,MAIN_MACHINE_REASON].includes(verdict.reason)||!needsModel(accepted.draft))draft=accepted.draft;
         }catch{/* Revalidate a current candidate and obtain a fresh independent decision. */}
       }
       if(draft){
@@ -420,7 +420,7 @@ export async function drain(root,{generate,review,cacheContext,groupPersona,gene
         const formatFeedback=claim.status.errorCode==='REVIEW_FORMAT'&&/^(?:invalid independent review:|review response is not one valid JSON object:)/.test(claim.status.error)?claim.status.error:null;
         if(empty)verdict={accept:true,reason:'mechanical empty-human-range review'};
         else if(needsModel(candidate))verdict=await review({batch,snapshot:claim.snapshot,draft:candidate,signal,auditDir:audit,formatFeedback});
-        else verdict={accept:true,reason:GROUP_MACHINE_REASON};
+        else verdict={accept:true,reason:batch.transport?.kind==='qq-channel'?GROUP_MACHINE_REASON:MAIN_MACHINE_REASON};
         atomic(path.join(audit,'review.json'),json(verdict));
         verdict=validateVerdict(verdict,{draft:candidate});
         if(!verdict.accept){semanticRejected=true;throw Object.assign(Error('semantic review rejected: '+verdict.reason),{code:'REVISION'});}

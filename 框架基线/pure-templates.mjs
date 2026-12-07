@@ -7,8 +7,12 @@ const md = (lines) => lines.join('\n') + '\n';
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
 const reviewSourceFields = '独审核对事件是否发生、发言人及必要条件是否准确；态度可以由当前人格表达。通过只返回 accept 和简短 reason。拒绝追加 findings，每项写明实际字段 path 与原因 reason。生成事件引用须逐字来自本批用户原话，群里须对应真实成员行。引文可写 seq 与 quote，或用已列出的 quoteRef 展开。群聊同一 seq 内按成员发言行区分话题，多行出现相同引文时用目录里的 quoteRef 指定该行。同一句不得重复拆条。群成员即使与助手同名，也按 user 处理，只有 assistant 消息能算作助手本人的话。精确细节按需查底片或当前 QQ 会话。';
 const releaseMemoryGuide = [
+  '## 体验与管理记忆', '',
+  '先运行 node scripts/demo.mjs，查看虚构经历从第 0、3 到第 8 天的淡化及习惯改口。演示只在系统临时目录处理样例，模型调用为零。', '',
+  '工作副本中运行 node _状态/tools/persona-runtime.mjs memory list --limit 10。list 支持 --query 词、--include-hidden；show <ID或唯一前缀> 展示三档、引文序号和框架记录的入选与重提。hide/unhide <ID或唯一前缀> --reason 原因 可选 --author 署名，省略时使用 local-operator。各命令加 --json 输出结构化数据。取消隐藏会恢复先前档位。', '',
+  'hidden 表示退出常驻展示与维护联想，授权范围内的原始对话查询（source search 或 qq_memory_recall）仍可能查到历史原话。lastPickedAt 记录常驻入选时刻，模型是否在实际回复里采用需另行观察。', '',
   '## 群聊按需独审、真人重提与常驻防刷屏', '',
-  '群聊按需独审只用于已授权的 QQ 群库。机器先核对草稿和证据；普通批次及空记忆批次可直接结算。助手自述、同名群友、多位说话人或重复引文有歧义、跨轮结果或改口等风险触发独审。态度短评单写“我”不会单独触发。主人主库继续沿用原审核流程。群库可从已结作业的 accepted.json 查看 verdict，并结合对应 attempts 中的 review-output.json 区分机器放行和模型复核。', '',
+  '群聊按需独审只用于已授权的 QQ 群库。机器先核对草稿和证据；普通批次及空记忆批次可直接结算。助手自述、同名群友、多位说话人或重复引文有歧义、跨轮结果或改口等风险触发独审。态度短评单写“我”不会单独触发。主库日常低风险草稿通过机器校验后可直接结算。主人自述日常小事已有结果可直接结算。改口、画像、关系或规则变动、明确确认或纠正、助手行动承诺仍须独审。群库可从已结作业的 accepted.json 查看 verdict，并结合对应 attempts 中的 review-output.json 区分机器放行和模型复核。', '',
   '真人重提在结算时本地识别。对当前常驻或近 7 天入选过的可见旧事件，只匹配真人原话；距上次证据至少 6 小时，每批最多强化 3 件。助手复述和泛词不算，历史账不回填。模型仍可显式复用同一旧事件。自然命中后可在条目上核对 mentions、repeats、lastEvidenceAt 与 mentionBatches。', '',
   '常驻防刷屏同时覆盖 24 小时刷新和后续抽样。高度相似的同场或连续对局通常最多入选 2 条，其他可选经历用尽时才允许补满。原事件保存在库中。核对当前发布的②时，以实际入选名单为准；空库需等自然积累后才能观察效果。',
 ];

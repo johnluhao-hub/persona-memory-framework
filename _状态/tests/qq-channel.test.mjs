@@ -163,6 +163,34 @@ test('recall projects scoped human evidence without transport tokens, and reject
   assert.throws(()=>recallQQ(f.library,{key:'group:9',sessionId:sid,query:'苹果'}),/scope/);
   assert.throws(()=>recallQQ(f.library,{key,sessionId:sid,query:'苹果',cursor:Buffer.from(JSON.stringify({binding:{libraryId:'foreign'},offset:0})).toString('base64url')}),/cursor/);
 });
+test('Chinese recall ranks meaningful words and model numbers and pages across new arrivals',()=>{
+  const f=fixture();
+  function append(text){
+    const seq=f.events.at(-1).seq+1,time=f.events.at(-1).time+500,messageId='test-'+seq;
+    const m={messageId,userId:'12',sender:'小明',text,time};
+    const scope=f.manifest.scopes[key];
+    scope.messageFacts[messageId]={userId:m.userId,sender:m.sender,time,textHash:hash(text)};
+    scope.messageSessions[messageId]=sid;
+    save(f.bridge,'state/channel-persona-sessions.json',f.manifest);
+    f.events.push({type:'user/message',seq,time,data:{source:{kind:'user'},content:[{type:'text',text:'【本次消息快照】\n'+JSON.stringify({key,messages:[m]})}]}},
+      {type:'turn/end',seq:seq+1,time:time+1,data:{reason:{kind:'completed'}}});
+    fs.writeFileSync(f.file,zstdCompressSync(Buffer.from([f.header,...f.events].map(JSON.stringify).join('\n')+'\n')));
+    return seq;
+  }
+  const exact=append('抽屉里的充电器是青石 65W。'),partial=append('还带了一个备用充电器。');
+  append('上次提到的是雨伞。');
+  const ask=(query,opts={})=>recallQQ(f.library,{key,sessionId:sid,query,...opts});
+  assert.deepEqual(ask('上次提到的充电器是哪款').matches.map(m=>m.seq),[partial,exact]);
+  assert.deepEqual(ask('充电器 65W').matches.map(m=>m.seq),[exact,partial]);
+  assert.equal(ask('65w').matches[0].seq,exact);
+  const query='上次提到的65W充电器是哪款',first=ask(query,{limit:1});
+  assert.equal(first.matches[0].seq,exact);
+  append('新到的充电器也是 65W。');
+  const next=ask(query,{limit:1,cursor:first.nextCursor});
+  assert.deepEqual(next.matches.map(m=>m.seq),[partial]);assert.equal(next.complete,true);
+  assert.throws(()=>ask('雨伞',{cursor:first.nextCursor}),/cursor/);
+});
+
 function fakeSession(turns=8){
   const events=[],nodes=[];const append=(type,data,options={})=>{const seq=events.length,e={seq,type,data,...options};events.push(e);if(options.surfaceOp?.op==='replace'){const start=nodes.indexOf(options.surfaceOp.startSeq),end=nodes.indexOf(options.surfaceOp.endSeq);assert.ok(start>=0&&end>=start);nodes.splice(start,end-start+1,seq);}else if(['user/message','assistant/message','tool/result','system/message'].includes(type))nodes.push(seq);return e;};
   append('system/message',{message:{content:[{type:'text',text:'PERSONA'}]}});append('user/message',{source:{kind:'persona-runtime'},content:[{type:'text',text:'APPROVED MEMORY'}]});
@@ -309,4 +337,21 @@ test('B2 daily state is stable within a day, recovers after four hours and stays
     assert.match(text,/group-only-memory/);
     assert.doesNotMatch(text,/【此刻状态】/u);
   }finally{await group.hooks.dispose[0]();}
+});
+
+test('owner routine admission distinguishes subjective impressions from consequential facts',()=>{
+  const anchors={schema:2,event:'他告诉我阳台的番茄红了。',warm:'番茄红了，我喜欢。',details:[],attitude:'我听着开心。',keywords:{event:'番茄',attitude:'开心'}};
+  const memory={anchors,evidence:{hasOutcome:false,confirmed:false,corrected:false}};
+  const base={...queuedNoOp(),events:[{memory}]};
+  for(const batch of [{},{transport:{kind:'qq-owner-private'}}]){
+    const review=d=>needsIndependentReview(batch,d);
+    assert.equal(review(base),false);assert.equal(review(queuedNoOp()),false);
+    for(const key of ['patterns','observations','aboutYou'])assert.ok(review({...base,[key]:[{}]}));
+    assert.ok(review({...base,relation:{delta:-1}}));
+    const changed=m=>review({...base,events:[{memory:{...memory,...m}}]});
+    assert.equal(changed({evidence:{...memory.evidence,hasOutcome:true}}),false);
+    for(const key of ['confirmed','corrected'])assert.ok(changed({evidence:{...memory.evidence,hasOutcome:true,[key]:true}}));
+    for(const attitude of ['same','changed'])assert.ok(changed({attitude}));
+    for(const action of ['我答应替他预订。','我们交付了图纸。','承诺交付图纸。'])assert.ok(changed({anchors:{...anchors,event:action}}));
+  }
 });

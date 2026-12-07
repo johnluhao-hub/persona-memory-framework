@@ -64,7 +64,7 @@ export async function runMaintenancePhase(kind,input,invoke){
     if(kind==='generation')Object.assign(payload.generationContract,{
       sourceMeaning:'每一档都保留原话里事情的状态和施受方向。计划、意向、建议、估计或玩笑只有另有本事件结果证据才可写成已经发生。分别核对行为人、接受者及其各自对应的对象，压缩时也要保留足以辨清原意的词。',
       eventSerialization:'建议每个 event 依次写 memory、citations、incident（引用旧事件时末项改为 incidentRef）。最后一个字段是字符串，结束引号后用一个 } 结束本事件，然后写下一事件的逗号或结束 events 的 ]。',
-      incidentIdentity:data.incidentCatalog.rows.length?'只有与已收录旧事件确属同一件事，才使用其完整 incidentRef。新事件使用 incident。':'本次 incidentCatalog.rows 为空，所有事件都没有可用的 incidentRef。新事件以本批证据命名 incident；若必须厘清与旧事是否相同，走既有 historyRequest 查询，不编旧标识、不以改名代替查证。',
+      incidentIdentity:data.incidentCatalog.rows.length?'明确改掉旧习惯也是该习惯的新版本：复用原 incidentRef，memory.attitude 写 changed。单次破例另起 incident，不改原习惯。其余同一旧事复用 incidentRef，新事件使用 incident。':'本次 incidentCatalog.rows 为空，所有事件都没有可用的 incidentRef。新事件以本批证据命名 incident；若必须厘清与旧事是否相同，走既有 historyRequest 查询，不编旧标识、不以改名代替查证。',
       observationFields:{required:['key','result','scenario','userSeq','assistantSeq','quote','reason','reminded'],reminded:'Explicit JSON boolean from actual reminder evidence, including not-assessed; no omission, coercion or default.'},
       citationFields:{reference:['seq','quoteRef'],literal:['seq','quote'],preferredForm:data.citationCatalog.omitted?'literal':'either',rule:'目录只列本次实际收录的引用。目录有省略时优先用 {seq,quote}，从本批 user 的单行原话逐字复制；群消息只取对应 speakers[].text。只有 citationCatalog.rows 同 seq、同原话已印出完整 quoteRef 时才能逐字照抄全部后缀。不要从 seq、speakerRef、行序号或相邻项拼造，不能加标签、跨发言人拼接，也不要混写 quote 和 quoteRef。'},
       anchorEvidence:'原话有条件时，摘要若继续主张该动作，须保留会改变结论的条件。只留讨论主题可以省去整项承诺。核对摘要实际保留的动作、请求与结果；主观印象由①生成，不需助手以前说过相同的话。citations 只引用真人本人发言。',

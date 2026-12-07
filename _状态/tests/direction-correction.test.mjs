@@ -60,7 +60,7 @@ test('conversation policy omits writing and operator sections, retains custom co
   for(const qq of [true,false]){
     const v=protocolView(source,{qq});
     assert.doesNotMatch(v.text,/## 三 · 写的规矩|CODEX_THREAD_ID|## 本机部署补记/);
-    assert.match(v.text,/陌生人模式/);assert.match(v.text,/态度/);assert.match(v.text,/用户.*控制/);
+    assert.equal(v.mode,'standard-guide');assert.match(v.text,/没在场/);assert.doesNotMatch(v.text,/没查到|查到了什么/);assert.doesNotMatch(v.text,/陌生人|PROTOCOL|命令行|##/);
     if(qq)assert.doesNotMatch(v.text,/persona-runtime\.mjs|handoff\.mjs|## 九 · 安装|## 附 ·/);
     const custom=source.replace('## 五 · 禁止项','## 五 · 禁止项\n新增自定义读法规矩');
     assert.match(protocolView(custom,{qq}).text,/新增自定义读法规矩/);

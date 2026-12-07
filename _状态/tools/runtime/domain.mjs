@@ -97,7 +97,7 @@ export function validateDraft(batch,d,{newAdmission=false,ownerLibrary=true,refl
     const trait=text(p.trait,at+'.trait',80);
     if([...p.trait].length>40||/<!--|-->/.test(p.trait))throw Error('invalid '+at+'.trait: use one natural sentence of at most 40 characters');
     const canonical=canonicalTraits.get(p.key)??reflections?.aboutYou?.[p.key]?.trait;
-    if(canonical&&canonical!==trait)throw Error(at+'.trait: reuse the existing conclusion for this key: '+canonical+'; counter cites facts that contradict that same conclusion');
+    if(canonical&&canonical!==trait)throw Error(at+'.trait: reuse the existing conclusion for this key: '+canonical+'; use polarity counter with the original trait verbatim when this habit ends; a new lasting habit uses a new key and polarity support');
     canonicalTraits.set(p.key,trait);
     text(p.incident,at+'.incident',100);
     citations(batch,p.citations,at+'.citations');
@@ -309,11 +309,20 @@ export function adaptation(original,reflections){
 export function activeTraits(reflections){
   return Object.values(reflections?.aboutYou??{}).filter(p=>p.status==='active').map(p=>p.trait);
 }
+export function residentCandidates(decorated){
+  const latest=new Map();
+  for(const entry of decorated){
+    if(!entry||entry.tier==='hidden'||isAboutYou(entry))continue;
+    const key=entry.incidentId||entry.id||entry,prior=latest.get(key);
+    if(!prior||(entry.attitudeVersion??1)>(prior.attitudeVersion??1))latest.set(key,entry);
+  }
+  return [...latest.values()];
+}
 export function composeView({entries,now,seed,countPicks=false,diagnostics=null,granularity=null,libraryId,traits=[],ownerLibrary=false}){
   const decorated=decorateEntries(entries,granularity,now,libraryId);
   const manual=decorated.filter(e=>e&&isAboutYou(e)).map(e=>e.text);
   const about=[...new Set([...manual,...traits].map(t=>t.trim()))].map(text=>({text}));
-  const pool=decorated.filter(e=>e&&!isAboutYou(e));
+  const pool=residentCandidates(decorated);
   const selection=selectBudgeted({entries:pool,about,k:CHAR_BUDGET.events,now,rng:makeSeededRng(seed).rng});
   const picked=selection.picked;
   if(countPicks){

@@ -16,6 +16,8 @@ const SELF_DIR = path.dirname(SELF);
 const HERE = SELF_DIR;
 
 const TOOLS = [
+  'scripts/demo.mjs',
+  '_状态/tools/memory-management.mjs',
   '_状态/tools/runtime/publication-audit.mjs',
   '_状态/tools/runtime/film-journal.mjs',
   '_状态/tools/runtime/compact-journal.mjs',

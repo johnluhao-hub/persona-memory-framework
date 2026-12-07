@@ -37,6 +37,7 @@ node_modules/
 !/scripts/
 /scripts/*
 !/scripts/create-workspace.mjs
+!/scripts/demo.mjs
 !/_状态/
 /_状态/*
 !/_状态/tools/

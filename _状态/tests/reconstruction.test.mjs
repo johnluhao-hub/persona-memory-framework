@@ -278,10 +278,12 @@ test('mentions and selection do not reset semantic identity or cooling',()=>{
 test('unknown source time never substitutes import timestamp',()=>{
  assert.deepEqual(planReconstruction([memory('x',20,{occurredAt:null})],emptyRepresentations('library',{enabled:true}),{now:NOW}),[]);
 });
-test('new attitude has fresh evidence but preserves original event time',()=>{
+test('new attitude displays its evidence date and keeps the original event date for provenance',()=>{
  const old=memory(),next=memory('e2',0,{incidentId:old.incidentId,revisionOf:old.id,attitudeVersion:2,text:'想到那次做图，我现在觉得挺有趣。'});
  const items=decorateEntries([old,next],emptyRepresentations('library',{enabled:true}),NOW),v=resolveExpression(items[1],NOW);
- assert.equal(v.expression.targetTier,'hot');assert.equal(v.occurredAt,old.occurredAt);
+ assert.equal(v.expression.targetTier,'hot');assert.equal(v.occurredAt,next.occurredAt);
+ assert.equal(v.granularity.eventAt,old.occurredAt);assert.equal(resolveExpression(items[0],NOW).occurredAt,old.occurredAt);
+ assert.equal(resolveExpression({...items[1],revisionOf:null},NOW).occurredAt,next.occurredAt);
 });
 test('rewrite needs literal retained anchors and bounded timeless wording',()=>{
  const [j]=planReconstruction([memory()],emptyRepresentations('library',{enabled:true}),{now:NOW});

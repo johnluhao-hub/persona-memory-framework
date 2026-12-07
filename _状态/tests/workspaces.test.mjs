@@ -25,7 +25,7 @@ const save=(p,v)=>{fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSy
 const sid=n=>'session-'+String(n).padStart(8,'0')+'-2222-4222-8222-222222222222';
 function facts(root,mark){
   save(path.join(root,'_状态/STATUS.md'),'# '+mark+'\n');
-  save(path.join(root,'_状态/01-任务/T-0001-test.md'),'# T-0001 · '+mark+'\n<!-- handoff:begin -->\nupdated: '+new Date().toISOString()+'\nauthor: synthetic-model/current\n状态：'+mark+'\ndepends: []\n<!-- handoff:end -->\n');
+  save(path.join(root,'_状态/01-任务/T-0001-'+mark+'.md'),'# T-0001 · '+mark+'\n<!-- handoff:begin -->\nupdated: '+new Date().toISOString()+'\nauthor: synthetic-model/current\n状态：'+mark+'\ndepends: []\n<!-- handoff:end -->\n');
 }
 function fixture(copy=false,validRelation=false){
   const base=path.join(TEMP,String(++serial)),root=path.join(base,'人格库'),a=path.join(base,'项目 A'),b=path.join(base,'项目 B'),sessions=path.join(base,'sources');
@@ -66,7 +66,7 @@ function harness(f,agents,{failId}={}){
   const events=new Map(),flushed=[],inputs=[];
   const ctx={on:(n,fn)=>events.set(n,fn),sessions:{flush:async s=>{flushed.push(s.header.cwd);return s.header.id!==failId;}},agents:{list:()=>agents},llm:{prepareCall:async route=>({config:route,async *stream(o){const input=JSON.parse(o.messages[0].content[0].text);inputs.push(input);const draft=o.system.includes('独立的语义复核')?reviewWorkspaceFixture(input):liveMemory(input.evidence);yield {type:'text-delta',text:JSON.stringify(draft)};yield {type:'finish',reason:{kind:'stop'}};}})}};
   const adapter=applyAdapter(ctx,{root:f.root,backgroundDelayMs:60000,createUserMessage:m=>m});
-  const inject=async(agent,text='谢谢')=>events.get('agent/pre-step')({agent,messages:[{id:'user-'+text,source:{kind:'user'},content:[{type:'text',text}]}],signal:new AbortController().signal},async()=>({kind:'enter',messages:[]}));
+  const inject=async(agent,text='谢谢')=>events.get('agent/pre-step')({agent,messages:text?[{id:'user-'+text,source:{kind:'user'},content:[{type:'text',text}]}]:[],signal:new AbortController().signal},async()=>({kind:'enter',messages:[]}));
   return {adapter,events,flushed,inputs,inject,dispose:()=>events.get('dispose')()};
 }
 function agent(cwd,id){return {id,session:{header:{id,cwd,agentPreset:'gentle'}}};}
@@ -107,11 +107,12 @@ test('MW3 external fact roots isolate same task numbers; an explicit project ove
 
 test('MW4 actual pre-step A→B→A injects the same persona publication and only the matching facts',async()=>{
   const f=fixture();add(f,'alpha',f.a);add(f,'beta',f.b);const a=agent(f.a,sid(5)),b=agent(f.b,sid(6)),h=harness(f,[]);
-  try{const x=await h.inject(a),y=await h.inject(b),z=await h.inject(a);
+  try{const casual=await h.inject(a);assert.doesNotMatch(casual.messages[0].content[0].text,/ALPHA_ONLY|BETA_ONLY|显式传 --root/);
+    const x=await h.inject(a,''),y=await h.inject(b,''),z=await h.inject(a,'');
     assert.equal(x.messages[0].source.commitId,y.messages[0].source.commitId);assert.equal(x.messages[0].source.commitId,z.messages[0].source.commitId);
     for(const [r,yes,no]of [[x,'ALPHA_ONLY','BETA_ONLY'],[y,'BETA_ONLY','ALPHA_ONLY'],[z,'ALPHA_ONLY','BETA_ONLY']]){
       const text=r.messages[0].content[0].text;assert.match(text,/shared-persona-memory/);assert.match(text,new RegExp(yes));assert.doesNotMatch(text,new RegExp(no));
-      assert.ok(text.includes(path.join(f.root,'库/PROTOCOL.md')));assert.ok(text.includes(path.join(f.root,'_状态/tools/handoff.mjs')));assert.match(text,/显式传 --root/);
+      assert.doesNotMatch(text,/人格协议：|显式传 --root|source refs/);
     }
     assert.equal(h.inputs.length,0);
   }finally{await h.dispose();}
@@ -215,7 +216,7 @@ test('MW18 a legacy custom workspace keeps facts at its original library root',a
   for(const [p,v]of Object.entries({'库/PROTOCOL.md':'synthetic protocol','库/表达纪律.md':'synthetic discipline','库/②模糊/条目.jsonl':'','库/②模糊/②模糊.md':'shared-persona-memory','_状态/适应层.md':'# 适应层\n','库/底片/会话清单.jsonl':'','_状态/关系.json':'{}'}))save(path.join(root,p),v);
   facts(root,'LEGACY_LIBRARY_FACTS');facts(cwd,'UNRELATED_WORKSPACE_FACTS');initialize(root,{personaPresets:['gentle'],workspaceRoot:cwd,sessionsRoot:path.join(base,'sources')});
   assert.equal(workspaceBindings(config(root))[0].factRoot,root);const h=harness({root},[]);
-  try{const r=await h.inject(agent(cwd,sid(32)));assert.match(r.messages[0].content[0].text,/LEGACY_LIBRARY_FACTS/);assert.doesNotMatch(r.messages[0].content[0].text,/UNRELATED_WORKSPACE_FACTS/);}finally{await h.dispose();}
+  try{const r=await h.inject(agent(cwd,sid(32)),'');assert.match(r.messages[0].content[0].text,/LEGACY_LIBRARY_FACTS/);assert.doesNotMatch(r.messages[0].content[0].text,/UNRELATED_WORKSPACE_FACTS/);}finally{await h.dispose();}
 });
 
 function emptyProject(f){const cwd=path.join(path.dirname(f.root),'plain chat');fs.mkdirSync(cwd);add(f,'plain',cwd);return cwd;}
@@ -228,11 +229,11 @@ test('MW19 uninitialized project injects repeatedly without false errors, repeat
   const pointer=fs.readFileSync(path.join(f.root,'_状态/运行时/current.json'));let diagnostic;
   try{for(let n=0;n<3;n++){
     const r=await h.inject(a),text=r.messages[0].content[0].text;
-    assert.match(text,/工作事实索引未初始化/);assert.match(text,/shared-persona-memory/);assert.equal(r.messages[0].source.personaRules.mode,'loaded');
+    assert.doesNotMatch(text,/工作事实索引未初始化|显式传 --root/);assert.match(text,/shared-persona-memory/);assert.equal(r.messages[0].source.personaRules.mode,'loaded');
     assert.doesNotMatch(text,/plain chat[\\/]_状态[\\/]STATUS.md|HOME_ONLY|ALPHA_ONLY|BETA_ONLY/);
     const file=factStatePath(f.root,cwd),observed={text:fs.readFileSync(file,'utf8'),mtime:fs.statSync(file).mtimeMs};
     if(diagnostic)assert.deepEqual(observed,diagnostic);diagnostic=observed;
-  }assert.equal(h.inputs.length,0);}finally{await h.dispose();}
+  }assert.match((await h.inject(a,'')).messages[0].content[0].text,/工作事实索引未初始化/);assert.equal(h.inputs.length,0);}finally{await h.dispose();}
   assert.equal(fs.existsSync(path.join(f.root,'_状态/运行时/adapter-error.json')),false);
   assert.deepEqual(fs.readFileSync(path.join(f.root,'_状态/运行时/current.json')),pointer);assert.deepEqual(fs.readdirSync(cwd),[]);
   assert.equal(factCheck(f,cwd).status,'notice');
@@ -270,7 +271,7 @@ test('MW23 a file in place of a fact directory and a linked fact root remain err
 });
 
 test('MW24 malformed existing task records do not pass as an empty index',()=>{
-  const f=fixture();save(path.join(f.b,'_状态/01-任务/T-0001-test.md'),'# legacy malformed task');
+  const f=fixture();save(path.join(f.b,'_状态/01-任务/T-0001-BETA_ONLY.md'),'# legacy malformed task');
   const r=factRead(f,f.b);assert.equal(r.mode,'error');assert.equal(r.code,'FACT_INDEX_INVALID');assert.match(r.message,/missing current handoff/);
 });
 

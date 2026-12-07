@@ -175,19 +175,26 @@ export function setWarmOverride(root,entryId,{sourceHash,suspended,author,reason
   if(preview)return apply();
   return withLibraryLock(root,()=>{recover(root);return apply();});
 }
-export function setAnchorTier(root,entryId,{sourceHash,tier,author,reason,preview=false}={}){
+export function setAnchorTier(root,entryId,{sourceHash,tier,author,reason,preview=false,restoreHidden=false}={}){
   if(!/^[a-f0-9]{64}$/.test(sourceHash??'')||![null,'hot','warm','cold','hidden'].includes(tier)||
     ![author,reason].every(s=>typeof s==='string'&&s.trim()))throw Error('anchor tier requires source hash, a valid tier or explicit release, author and reason');
   const apply=()=>{
-    const db=reconstructionStore(root),all=entries(root),entry=all.find(e=>e.id===entryId);
+    const identity=config(root),db=reconstructionStore(root)??(identity&&emptyRepresentations(identity.libraryId));
+    const all=entries(root),entry=all.find(e=>e.id===entryId);
     if(!db||!entry||semanticHash(entry)!==sourceHash)throw Error('anchor tier source/version or library mismatch');
     const anchored=anchorVariants(entry,sourceHash,db.libraryId);
-    const legacyWithdrawal=anchored?.method==='anchor-prefix'&&(tier==='hidden'||tier===null);
-    if(anchored?.method!=='anchor-keywords'&&!legacyWithdrawal)throw Error('anchor tier requires a verified keyword admission or a verified legacy admission for withdrawal');
     const prior=pinnedAnchorView(entry,db);
+    if(restoreHidden){
+      if(tier!==null)throw Error('restore requires release of a hidden tier');
+      const history=(db.anchorTierHistory??[]).filter(r=>r.entryId===entryId&&r.sourceHash===sourceHash);
+      tier=prior?.tier==='hidden' ? history.at(-2)?.tier??null : prior?.tier??null;
+    }
+    const legacySource=!entry.anchors&&!entry.anchorAdmission;
+    const legacyWithdrawal=(legacySource||anchored?.method==='anchor-prefix')&&(tier==='hidden'||tier===null);
+    if(anchored?.method!=='anchor-keywords'&&!legacyWithdrawal)throw Error('anchor tier requires a verified keyword admission or a verified legacy admission for withdrawal');
     const representationId=tier===null||tier==='hidden'?null:tier==='hot'?entry.anchorAdmission.entryHash:anchored.variants.find(v=>v.tier===tier).id;
     if(tier==='warm'&&db.warmOverrideHistory?.findLast(r=>r.variantId===representationId)?.suspended)throw Error('requested warm representation is suspended');
-    const binding={libraryId:db.libraryId,entryId,sourceHash,admissionHash:entry.anchorAdmission.entryHash,tier,representationId};
+    const binding={libraryId:db.libraryId,entryId,sourceHash,admissionHash:entry.anchorAdmission?.entryHash??null,...(legacySource?{legacySource:true}:{}),tier,representationId};
     const result={...binding,previousTier:prior?.tier??null,unchanged:(prior?.tier??null)===tier,preview};
     if(preview||result.unchanged)return result;
     const body={...binding,author,reason,at:new Date().toISOString()},row={...body,id:hash(json(body))};

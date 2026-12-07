@@ -70,42 +70,19 @@ export const memoryHeader = [
 const sections = source => source.split(/(?=^## )/mu);
 const section = (source, heading) => sections(source).filter(block=>!new RegExp('^## '+heading,'u').test(block)).join('');
 
-// The seven conversational sections of the distributed v0.2.5 protocol are
-// known. Read actual source lines, keeping custom policies intact on any edit.
-function projectReadingSections(source){
-  const blocks=sections(source);
-  const reading=blocks.filter(block=>/^## [一二四五六七八] · /u.test(block));
-  if(hash(reading.map(block=>block.replaceAll('\r\n','\n').trimEnd()).join('\n'))!=='d3742436a40023c077644dedd4d9a432a54ace784b7d9117bbaa2c26de4742f2')return source;
-  const select=(block,expression)=>block.split(/\r?\n/u).filter(line=>expression.test(line)).join('\n')+'\n\n';
-  return blocks.map(block=>{
-    if(block.startsWith('## 一 ·'))return '';
-    if(block.startsWith('## 二 ·'))return select(block,/^[1-6]\. /u);
-    if(block.startsWith('## 四 ·'))return select(block,/^[1-6]\. /u).replace('减法交给命令行,不心算','使用可用时钟核算');
-    if(block.startsWith('## 七 ·'))return select(block,/^ {3}→ /u);
-    return block;
-  }).join('');
-}
-// Keep changes to unfamiliar reading rules visible. Only the identified writing,
-// installation and deployment material belongs outside the conversational view.
+// These hashes identify the distributed desktop and clean-template editions, including their operator notes.
+const standardProtocols = new Set([
+  'a88d3474266d38109da07764ab294d6d88c8203fe8c9b5b1347d0093f817e16f',
+  '82ab748cb22d3b8ebe09b3418307bf3386259dd72f8d028de42fe9e01d6de9e3',
+]);
 export function protocolView(source,{qq=false}={}){
-  const start=source.indexOf('## 九 · 安装('),end=source.indexOf('## 本机部署补记');
-  let text=source;
-  if(source.includes('**v0.2.5**')&&source.includes('## 八 · 陌生人模式')&&start>=0){
-    const history=source.slice(start,end>start?end:undefined).replaceAll('\r\n','\n');
-    if(hash(history)==='309c70690ec44ff84790aff26bacda7a0254dd1aba31c6800c11f2fd0b418590')text=source.slice(0,start)+(end>start?source.slice(end):'');
+  if(standardProtocols.has(hash(source.replaceAll('\r\n','\n').trimEnd()))){
+    return {mode:'standard-guide',text:'这些是你自然记下的印象。清楚的就顺嘴接上，久了只剩个大概，就坦然说记不太清，无关的旧事不用硬提。对方记成你们一起做过的事，你要是没参与，就顺口说清当时你没在场。真需要核对细节、手边也有翻旧聊天的工具时，再去翻。'};
   }
-  text=section(section(text,'三\\s*[·.]\\s*写的规矩'),'本机部署补记');
-  // A clean template has its own install history. Neither deployment guidance nor
-  // instructions for the machine auditor are relevant to a restricted QQ session.
-  if(qq){
-    text=projectReadingSections(text);
-    text=section(section(text,'九\\s*[·.]\\s*安装'),'附\\s*[·.]\\s*机器可校验');
-    text=text.replace(/^\*\*可恢复运行时模式[^\n]*$/gmu,'以这次提供的印象为准。没有把握的往事，等对方提醒或按需查证。')
-      .replace(/^\*\*开场读取窗口[^\n]*$/gmu,'')
-      .replace(/^.*(?:persona-runtime\.mjs|handoff\.mjs|task-context\.mjs|CODEX_THREAD_ID).*$/gmu,'');
-  }
-  if(text===source)return {text,mode:'full'};
-  return {text:text.replace(/\n{3,}/gu,'\n\n').trimEnd()+'\n',mode:'conversation'};
+  // Preserve custom reading rules. A QQ session never receives local deployment notes.
+  const restricted=qq?section(section(section(source,'本机部署补记'),'九\\s*[·.]\\s*安装'),'附\\s*[·.]\\s*机器可校验'):source;
+  const text=qq?restricted.replace(/^.*(?:persona-runtime\.mjs|handoff\.mjs|task-context\.mjs|CODEX_THREAD_ID).*$/gmu,''):source;
+  return {text,mode:text===source?'full':'conversation'};
 }
 
 // Historic notes can contain previous personas' private settings and unscoped free

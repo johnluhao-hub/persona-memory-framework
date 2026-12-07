@@ -68,6 +68,10 @@ function turn(seq=0,content='先查已有工作流再开工'){
 const noOp=()=>({schema:1,review:'技术流程审阅，无需形成共同记忆',events:[],patterns:[],observations:[],relation:{delta:0,why:'没有新的关系事件',citations:[]}});
 // Current host responses use schema 3; direct legacy/recovery fixtures retain schema 1.
 const liveNoOp=()=>({...noOp(),schema:3});
+function reviewedRoutine(input){
+  const {seq,quoteRef}=input.citationCatalog.rows[0];
+  return {...liveNoOp(),aboutYou:[{key:'source-checking',trait:'习惯核对来源。',incident:'合成核对',polarity:'support',citations:[{seq,quoteRef}]}]};
+}
 const allow=async()=>({accept:true,reason:'synthetic review'});
 const author='dsh-test/aaaaaaaa-1111-4111-8111-111111111111';
 const run=root=>drain(root,{generate:async()=>noOp(),review:allow,author});
@@ -987,7 +991,7 @@ test('DSH adapter uses flush barrier, real finish.kind, bounded maintenance and 
   const fallback=await events.get('agent/pre-step')({agent,signal:new AbortController().signal},async()=>({kind:'enter',messages:[]}));
   assert.match(fallback.messages[0].content[0].text,/索引不可用/);assert.match(fallback.messages[0].content[0].text,/原生读文件工具/);assert.equal(requests,0);
   await adapter.maintain(agent);
-  assert.ok(flushed);assert.equal(requests,2);assert.equal(decision.messages[0].source.kind,'persona-runtime');assert.doesNotMatch(decision.messages[0].content[0].text,/"affection"|版本 [a-f0-9]{64}/);assert.equal(status(root).pending.length,0);
+  assert.ok(flushed);assert.equal(requests,1);assert.equal(decision.messages[0].source.kind,'persona-runtime');assert.doesNotMatch(decision.messages[0].content[0].text,/"affection"|版本 [a-f0-9]{64}/);assert.equal(status(root).pending.length,0);
   await events.get('dispose')();
 });
 
@@ -1112,7 +1116,7 @@ test('foreground stays responsive during slow maintenance, duplicate triggers co
   assert.ok(performance.now()-start<250);assert.equal(decision.messages[0].source.commitId,old);assert.equal(h.systems.length,1);
   await source(root,h.agent.id,[...h.rows,...turn(h.rows.length)]);h.events.get('agent/status')({agent:h.agent,status:'idle'});release();await work;
   await until(()=>readJson(path.join(root,'_状态/运行时/state.json')).cursors[h.agent.id]?.throughSeq===h.rows.length+3);
-  assert.equal(status(root).pending.length,0);assert.equal(h.systems.length,4);await h.events.get('dispose')();
+  assert.equal(status(root).pending.length,0);assert.equal(h.systems.length,2);await h.events.get('dispose')();
 });
 
 test('agent disposal cancels background calls, retains partial raw output and refunds cancellation only',async()=>{
@@ -1133,7 +1137,7 @@ test('malformed model JSON retains raw response and never commits a watermark',a
 });
 test('repeated idle maintenance after a completed range makes no additional model calls',async()=>{
   const root=fixture();initialize(root,cfg(root));const h=await adapterHarness(root,sid(194),async options=>options.system.includes('独立的语义复核')?{accept:true,reason:'synthetic'}:liveNoOp(),applyAdapter,60000);
-  try{await h.adapter.maintain(h.agent);assert.equal(h.systems.length,2);for(let i=0;i<5;i++){h.events.get('agent/status')({agent:h.agent,status:'idle'});await h.adapter.maintain(h.agent);}assert.equal(h.systems.length,2);assert.equal(status(root).pending.length,0);}finally{await h.events.get('dispose')();}
+  try{await h.adapter.maintain(h.agent);assert.equal(h.systems.length,1);for(let i=0;i<5;i++){h.events.get('agent/status')({agent:h.agent,status:'idle'});await h.adapter.maintain(h.agent);}assert.equal(h.systems.length,1);assert.equal(status(root).pending.length,0);}finally{await h.events.get('dispose')();}
 });
 
 test('adapter performs one bounded lookup and retains both raw exchanges before independent review',async()=>{
@@ -1143,7 +1147,7 @@ test('adapter performs one bounded lookup and retains both raw exchanges before 
     if(options.system.includes('独立的语义复核'))return {accept:true,reason:'synthetic independent review'};
     generations++;
     if(generations===1){assert.equal(data.relation.trail,undefined);return {historyRequest:{scope:'relation',query:'当前关系阶段',reason:'核验既有关系状态的来源',userSeqs:[data.evidence.messages.find(m=>m.role==='user').seq]}};}
-    assert.ok(Array.isArray(data.relation.trail));assert.equal(data.historyLookup.relationAvailable,true);return liveNoOp();
+    assert.ok(Array.isArray(data.relation.trail));assert.equal(data.historyLookup.relationAvailable,true);return reviewedRoutine(data);
   },applyAdapter,60000);
   try{
     await h.adapter.maintain(h.agent);assert.equal(h.systems.length,3);assert.equal(generations,2);assert.equal(status(root).pending.length,0);
@@ -1163,7 +1167,7 @@ test('adapter resolves wire references and retries a malformed review without bu
       reviews++;assert.equal(input.data.citationCatalog,undefined);assert.equal(typeof input.draft.events[0].citations[0].quote,'string');assert.equal(input.draft.events[0].citations[0].quoteRef,undefined);
       if(reviews===1)return '{}{}';assert.match(input.formatFeedback,/one valid JSON/);return {accept:true,reason:'synthetic independent review'};
     }
-    generations++;const row=input.citationCatalog.rows[0],d=liveNoOp();d.events=[{incident:'synthetic-reference',citations:[{seq:row.seq,quoteRef:row.quoteRef}],memory:null}];return d;
+    generations++;const row=input.citationCatalog.rows[0],d=reviewedRoutine(input);d.events=[{incident:'synthetic-reference',citations:[{seq:row.seq,quoteRef:row.quoteRef}],memory:null}];return d;
   },applyAdapter,60000);
   try{
     await h.adapter.maintain(h.agent);const first=status(root).pending[0],dir=path.join(root,'_状态/运行时/jobs',first.id),raw=readJson(path.join(dir,'attempts',first.lastAttempt,'generation-output.json'));
@@ -1184,7 +1188,7 @@ test('contradictory review reuses the candidate; only a valid semantic rejection
       assert.match(input.formatFeedback,/path is absent/);
       return {accept:false,reason:'合成拒绝',findings:[{path:'events[0].incident',reason:'把要求核验写成已经完成。'}]};
     }
-    generations++;const d=liveNoOp();if(generations===1){const row=input.citationCatalog.rows[0];d.events=[{incident:'已完成合成核验',citations:[{seq:row.seq,quoteRef:row.quoteRef}],memory:null}];}return d;
+    generations++;const d=reviewedRoutine(input);if(generations===1){const row=input.citationCatalog.rows[0];d.events=[{incident:'已完成合成核验',citations:[{seq:row.seq,quoteRef:row.quoteRef}],memory:null}];}return d;
   },applyAdapter,60000);
   try{
     const originalRows=json(h.rows);await h.adapter.maintain(h.agent);
@@ -1223,18 +1227,18 @@ test('hot reload can recover with a routed live agent when another live agent ha
   const root=fixture();initialize(root,cfg(root));const h=await adapterHarness(root,sid(36),async options=>options.system.includes('独立的语义复核')?{accept:true,reason:'synthetic'}:liveNoOp());
   const empty={id:sid(37),session:{header:{cwd:root,agentPreset:'gentle'}}};await source(root,empty.id,turn());
   h.events.get('agent/created')({agent:h.agent});await h.adapter.maintain(empty);assert.equal(status(root).pending.length,1);
-  await h.adapter.maintain(empty);assert.equal(status(root).pending.length,0);assert.equal(h.systems.length,4);await h.events.get('dispose')();
+  await h.adapter.maintain(empty);assert.equal(status(root).pending.length,0);assert.equal(h.systems.length,2);await h.events.get('dispose')();
 });
 
 test('explicit retry wakes an idle loaded host without a new user turn',async()=>{
   const root=fixture();initialize(root,cfg(root));const h=await adapterHarness(root,sid(38),async options=>options.system.includes('独立的语义复核')?{accept:true,reason:'synthetic'}:liveNoOp(),applyAdapter,10);
   const id=discover(root).jobs[0],f=path.join(root,'_状态/运行时/jobs',id,'status.json');save(f,{state:'PAUSED',attempts:3,nextAt:0,error:'old unsupported'});
   await h.adapter.maintain(h.agent);assert.equal(h.systems.length,0);retry(root,id,{discardDraft:true});
-  await until(()=>!!readJson(path.join(root,'_状态/运行时/state.json')).receipts[id]);assert.equal(h.systems.length,2);await h.events.get('dispose')();
+  await until(()=>!!readJson(path.join(root,'_状态/运行时/state.json')).receipts[id]);assert.equal(h.systems.length,1);await h.events.get('dispose')();
 });
 
 test('DeepSeek maintenance bounds thinking effort without changing another provider route',async()=>{
-  const root=fixture();initialize(root,cfg(root));const h=await adapterHarness(root,sid(39),async options=>options.system.includes('独立的语义复核')?{accept:true,reason:'synthetic'}:liveNoOp());
+  const root=fixture();initialize(root,cfg(root));const h=await adapterHarness(root,sid(39),async options=>options.system.includes('独立的语义复核')?{accept:true,reason:'synthetic'}:reviewedRoutine(JSON.parse(options.messages[0].content[0].text)));
   h.rows[1].data.header.config={provider:'deepseek-official',model:'deepseek-flash',reasoningEffort:'high'};await source(root,h.agent.id,h.rows);
   await h.adapter.maintain(h.agent);const jobs=fs.readdirSync(path.join(root,'_状态/运行时/jobs')),dir=path.join(root,'_状态/运行时/jobs',jobs[0]);
   const attempt=readJson(path.join(dir,'status.json')).lastAttempt;

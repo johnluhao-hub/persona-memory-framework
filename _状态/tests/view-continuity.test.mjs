@@ -670,7 +670,7 @@ test('legacy relative wording is scoped as historical speech across days without
   const text = '今天一整天在修边界，他说有点累，我却觉得值得';
   const anchor = NOW - DAY;
   assert.equal(memoryTimeText(text, anchor, NOW), '昨天的原话：' + text);
-  assert.equal(memoryTimeText(text, anchor, NOW + 3 * DAY), '前两天的原话：' + text);
+  assert.equal(memoryTimeText(text, anchor, NOW + 3 * DAY), '几天前的原话：' + text);
   assert.equal(memoryTimeText(text, anchor, NOW + 10 * DAY), '前阵子的原话：' + text);
   assert.equal(memoryTimeText(text, anchor, NOW + 40 * DAY), '旧记录原话：' + text);
   assert.equal(text, '今天一整天在修边界，他说有点累，我却觉得值得');
@@ -693,7 +693,7 @@ test('unquoted words outside a quotation and unmatched quotations still receive 
 test('legacy yesterday and hour offsets are not guessed from an unrelated occurrence timestamp', () => {
   for (const word of ['今天', '昨天', '前天', '前两天', '前阵子', '刚刚', '刚才', '上周', '这周', '本周', '最近', '几天前', '3天前', '2 小时前']) {
     const text = word + '，他把这件事又提了一遍';
-    assert.equal(memoryTimeText(text, NOW - 5 * DAY, NOW), '前两天的原话：' + text);
+    assert.equal(memoryTimeText(text, NOW - 5 * DAY, NOW), '几天前的原话：' + text);
   }
 });
 
@@ -756,4 +756,10 @@ test('ordinary memories keep the existing time projection and quoted content rem
   assert.equal(memoryTimeText(ordinary, NOW - DAY, NOW + 40 * DAY), ordinary);
   const quoted = '他问“今天与昨天有什么区别”，我答了';
   assert.equal(memoryTimeText(quoted, NOW - DAY, NOW + 40 * DAY), quoted);
+});
+
+test('natural language preserves calendar-day order across the first week',async()=>{
+  const {timeWord}=await import('../tools/time-word.mjs');
+  const date=d=>new Date(2030,4,d,12).getTime();
+  for(const [d,term] of [[1,'昨天'],[2,'前两天'],[3,'前两天'],[4,'几天前'],[7,'几天前'],[8,'前阵子']])assert.equal(timeWord(date(15-d),date(15)),term);
 });
