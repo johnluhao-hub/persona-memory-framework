@@ -1,3 +1,4 @@
+import {groupDisplayText} from './qq-channel.mjs';
 // B3: immutable low-resolution expressions. No I/O, no event/relationship effects.
 import {anchorVariants,anchorPreview,isAnchorMethod} from './fuzzy-anchors.mjs';
 import {hash, json} from './storage.mjs';
@@ -149,7 +150,11 @@ export function validateExpression(item){
   for(const v of g.variants)if(!HEX.test(v.id??'')||!['warm','cold'].includes(v.tier)||typeof v.text!=='string'||!v.text.trim())throw Error('invalid expression variant');
   if(Object.hasOwn(g,'suspendedWarmId')&&(g.method!=='anchor-keywords'||!g.variants.some(v=>v.tier==='warm'&&v.id===g.suspendedWarmId)))throw Error('invalid suspended warm projection');
 }
-export function resolveExpression(item,now,{capacity=false}={}){
+export function resolveExpression(item,now,options){
+  const value=storedExpression(item,now,options);
+  return item.groupLabels?{...value,text:groupDisplayText(value.text,item.groupLabels)}:value;
+}
+function storedExpression(item,now,{capacity=false}={}){
   if(!item.granularity)return item;
   validateExpression(item);const g=item.granularity,a=ageTier(g.evidenceAt,now,g.timezone);
   // A revised impression describes the newer evidence. Keep the original event date in its capsule.
@@ -167,7 +172,7 @@ export function resolveExpression(item,now,{capacity=false}={}){
 // Capsules are an internal retrieval index. Public fuzzy readers must never
 // return hotText/unused variants alongside the approved lower-resolution text.
 export function publicExpression(item,now,options){
-  const {granularity,anchors,anchorAdmission,anchorHold,...value}=resolveExpression(item,now,options);return value;
+  const {granularity,anchors,anchorAdmission,anchorHold,groupLabels,...value}=resolveExpression(item,now,options);return value;
 }
 export function publicContext(bundle,now=Date.now()){
   if(!bundle)return bundle;

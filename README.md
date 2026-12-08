@@ -49,4 +49,4 @@
 
 需要检查安装、理解记忆分档或处理待办时，可以查[技术参考](./docs/TECHNICAL-REFERENCE.md)和[平台接入说明](./平台适配/通用/接入说明.md)。
 
-v0.11.36 · [MIT License](./LICENSE)
+v0.11.37 · [MIT License](./LICENSE)

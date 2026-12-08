@@ -2,7 +2,7 @@ import {observationEligibility,outcomeEligibility} from './domain.mjs';
 import {projectRelation} from './relation-view.mjs';
 import {citationCatalog,incidentCatalog} from './maintenance-output.mjs';
 import {projectHistory,retrieveHistory,workingMemory} from './maintenance-context.mjs';
-import {CHANNEL_POLICY} from './qq-channel.mjs';
+import {CHANNEL_POLICY,batchMemberNames} from './qq-channel.mjs';
 
 const EVIDENCE_SEMANTICS=`
 叙事主体：memory.text由当前人格叙述，未另作引语归属的“我”指当前人格/assistant，主人私聊里的“他/主人”指user。群成员身份按 conversationScope 的消息角色判断，同名昵称不能证明是当前人格。evidence.messages内的“我”则分别按实际说话人归属；不要把两种语境混读。写新记忆时明确区分“他说/我建议/他已做”，有歧义就重写主体，不能把建议转成用户承诺或行动。
@@ -25,7 +25,7 @@ ${MAINTENANCE_ADMISSION}
 ${EVIDENCE_SEMANTICS}
 ${LAYERED_ACCESS}
 historyRetrieval.mode=local-incremental时，旧记忆与旧规则是本地按当前证据检索的子集；少量近期条目只是回指线索，不能因列在输入就强行关联。选中的同一经历保留全部态度版本，不同态度并存；重述复用原incident，新态度写changed。复核会根据草稿身份补查必要旧事，所以复核所见可能比生成多；须据此检查重记与规则定义，不能把检索遗漏当作不存在，也不能为了省费抹掉真实记忆。当前人格和本批证据完整，检索只影响历史读取，完整账本仍负责机器去重与提交。
-检索相似不等于同一经历：两次道晚安、两次谈旅行或同类请求可能发生于不同场合。复用旧incident之前核对本批明确重述线索、实际动作、对象和时间连续性；不能只按相似情绪或“结束聊天”主题复用。旧标签里的洗澡等动作若本批未出现，不得移入当前事件。新发生的独立场合应取准确的新标签，不能为遵守复用规则而混并。
+检索相似不等于同一经历：两次道晚安、两次谈旅行或同类请求可能发生于不同场合。复用旧incident之前核对本批明确重述线索、实际动作、对象和时间连续性；不能只按相似情绪或“结束聊天”主题复用。旧标签里的散步等动作若本批未出现，不得移入当前事件。新发生的独立场合应取准确的新标签，不能为遵守复用规则而混并。
 citations只收真人实际说出的逐字正文，是事件锚点；群聊排除引用/回复/转发头及宿主标签。若草稿声称助手过去说过或做过什么，须与本批助手消息核对。当前人格对事件的主观态度可自由生成，不能用它证明谁曾明确表态。
 memory.attitude=same或changed都明确声明当前人格对旧经历已有态度版本，主人是否改变自己的感受是另一件事。人格自己的新短评不要求主人认领，也无需助手在历史发言中预先表态；confirmed仍独立检查真人是否明确确认对应事件。宿主会在全账验证incident字符串对应已有记忆；原标签必须逐字复制，不能把“某某之旅”改成“某某旅行”。真正新经历省略attitude字段；真实改口仍应changed，不能为了过检把它抹掉。changed只追加新版本，旧存储正文和方向保持；可在新稿准确对照前后，不能把有据对照误判为覆盖了旧存储。
 生成前先区分新经历与已有经历：新经历使用incident且memory内完全省略attitude，不要把same当默认值；同一旧经历优先以incidentCatalog中的incidentRef替代incident，再按真实证据选择same/changed。二者不可同时输出，不凭主题相似选旧引用。宿主仅精确还原原标签，仍执行全部身份校验与独立复核。
@@ -143,7 +143,7 @@ export function modelInput({batch,snapshot,persona,revision,draft,includeCitatio
   // subset size, so a review cannot switch formats and invalidate every old row.
   const history=projectHistory(retrieved.entries,retrieved.reflections,batch,labels,snapshot.entries.length>12);
   const eligibilitySource={patterns:Object.fromEntries(Object.keys(retrieved.reflections.patterns).map(key=>[key,snapshot.reflections.patterns[key]]))};
-  const stable={...(batch.transport?.kind==='qq-channel'?{conversationScope:CHANNEL_POLICY}:{}),ownerProfileAllowed,personaStyleData:persona,relation:relation.value,relationProjection:relation.meta};
+  const stable={...(batch.transport?.kind==='qq-channel'?{conversationScope:CHANNEL_POLICY,...(batch.transport.group?{memberDisplayNames:batchMemberNames(batch,snapshot.groupNames)}:{})}:{}),ownerProfileAllowed,personaStyleData:persona,relation:relation.value,relationProjection:relation.meta};
   const working=Object.keys(pins).length
     ?{entries,...(snapshot.historyPinKey&&snapshot.workingMemoryPinKey===snapshot.historyPinKey?{workingMemory:snapshot.workingMemory,workingMemoryCommit:snapshot.workingMemoryCommit}:{})}
     :snapshot;

@@ -189,7 +189,6 @@ export function needsIndependentReview(batch,draft,{personaText='',personaPreset
   const aliases=['deepseek',...personaPresets,
     personaText.match(/^#\s*(?:角色卡\s*[:：]\s*)?([^\n（(｜|:：]+)/mu)?.[1],
     personaText.match(/(?:你是|你的名字是)\s*([\p{L}\p{N}_-]+)/u)?.[1]];
-  if(aliases.some(a=>a?.trim()==='鲸鱼娘'))aliases.push('大肥鱼');
   const names=aliases.filter(a=>a?.trim()).map(a=>a.trim().toLowerCase());
   const messages=batch.messages.filter(m=>m.role==='user');
   if(messages.some(m=>m.speakers?.some(s=>names.some(name=>s.speakerName?.toLowerCase().includes(name)))))return true;

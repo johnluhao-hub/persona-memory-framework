@@ -1,3 +1,4 @@
+import {groupDirectory} from './qq-channel.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {hash, digest, json, readBytes, readJson, atomic, inside, runtimeDir, config} from './storage.mjs';
@@ -376,7 +377,7 @@ function resolveView(root,{key,paths,changes,view,allowViewless=false,viewlessRe
     traits??=storedTraits(root);
     if(!entries.length&&!reconstruction&&!traits.length&&!touched.includes(REFLECTIONS))return {view:null,meta:{mode:'none',reason:'rebuild-empty-pool',sources:touched}};
     const identity=config(root);
-    const built=viewData(()=>composeView({entries,now,seed,countPicks:false,granularity:reconstruction,libraryId:identity?.libraryId,traits,ownerLibrary:isOwnerLibrary(identity)}));
+    const built=viewData(()=>composeView({entries,now,seed,countPicks:false,granularity:reconstruction,libraryId:identity?.libraryId,traits,groupNames:groupDirectory(root,identity),ownerLibrary:isOwnerLibrary(identity)}));
     return {view:built.view,shards:built.shards,meta:{mode:'rebuild',reason:reconstruction?'reconstruction-view':'view-source-changed',sources:touched}};
   }
   const cur=currentBundle(root);
@@ -391,7 +392,7 @@ function resolveView(root,{key,paths,changes,view,allowViewless=false,viewlessRe
   traits??=storedTraits(root);
   if(!entries.length&&!traits.length)return {view:null,meta:{mode:'none',reason:'initial-empty'}};
   const identity=config(root);
-  const built=viewData(()=>composeView({entries,now,seed,countPicks:false,granularity:reconstruction,libraryId:identity?.libraryId,traits,ownerLibrary:isOwnerLibrary(identity)}));
+  const built=viewData(()=>composeView({entries,now,seed,countPicks:false,granularity:reconstruction,libraryId:identity?.libraryId,traits,groupNames:groupDirectory(root,identity),ownerLibrary:isOwnerLibrary(identity)}));
   return {view:built.view,shards:built.shards,meta:{mode:'rebuild',reason:'initial-from-entries'}};
 }
 /**

@@ -1,3 +1,4 @@
+import {assertGroupNarratives,projectGroupWording} from './qq-channel.mjs';
 import {assertBehaviorAssessment,canPromote,memoryAdmissionIssue} from './maintenance-contract.mjs';
 import {validateSupplement} from './qq-evidence-repair.mjs';
 import {eventIdentity,groupQuoteLines,literalQuoteSources} from './source-provenance.mjs';
@@ -47,7 +48,7 @@ function citations(batch,cites,at='citations'){
     return c;
   });
 }
-export function validateDraft(batch,d,{newAdmission=false,ownerLibrary=true,reflections}={}){
+export function validateDraft(batch,d,{newAdmission=false,ownerLibrary=true,reflections,groupNames}={}){
   keys(d,['schema','review','events','patterns','observations','aboutYou','relation']);
   if(![1,2,ANCHOR_DRAFT_SCHEMA].includes(d.schema))throw Error('draft schema mismatch');text(d.review,'review',1000);
   if(batch.transport?.kind==='qq-channel'&&(d.relation?.delta!==0||d.patterns?.length!==0||d.observations?.length!==0))throw Error('QQ channel memory cannot change owner relationship or adaptation rules');
@@ -69,6 +70,7 @@ export function validateDraft(batch,d,{newAdmission=false,ownerLibrary=true,refl
       // 不回填旧条目、不从正文猜、也不复制成多条经历。
       if(m.topics!==undefined){list(m.topics,3,'events['+i+'].memory.topics');m.topics=m.topics.map(t=>text(t,'memory topic',40));}
       text(m.text,'memory',250);
+      assertGroupNarratives(m,batch,groupNames,'events['+i+'].memory');
       if(newAdmission&&m.anchors?.schema!==2)throw Error('events['+i+'].memory needs anchors.schema:2 for a new short memory; summarize the recognizable event and the persona’s impression, keeping subject, conditions and negation. Exact detail stays in the source.');
       validateAnchorDecision(m,{required:[2,3].includes(d.schema),keywordRequired:d.schema===ANCHOR_DRAFT_SCHEMA,path:'events['+i+'].memory'});
       const detail=memoryAdmissionIssue(m.text);if(detail)throw Error('events['+i+'].memory.text: low-resolution admission rejected '+detail+'; preserve the recognizable event and the persona’s own impression, leave implementation details in source/③; do not invent feelings or delete a real experience to bypass review');
@@ -318,8 +320,8 @@ export function residentCandidates(decorated){
   }
   return [...latest.values()];
 }
-export function composeView({entries,now,seed,countPicks=false,diagnostics=null,granularity=null,libraryId,traits=[],ownerLibrary=false}){
-  const decorated=decorateEntries(entries,granularity,now,libraryId);
+export function composeView({entries,now,seed,countPicks=false,diagnostics=null,granularity=null,libraryId,traits=[],ownerLibrary=false,groupNames=null}){
+  const decorated=decorateEntries(entries,granularity,now,libraryId).map(e=>projectGroupWording(e,groupNames));
   const manual=decorated.filter(e=>e&&isAboutYou(e)).map(e=>e.text);
   const about=[...new Set([...manual,...traits].map(t=>t.trim()))].map(text=>({text}));
   const pool=residentCandidates(decorated);
@@ -353,7 +355,7 @@ export function receiptsAhead(state){
   return Object.entries(state.receipts).filter(([,r])=>r.committedAhead&&r.throughSeq>(state.cursors[r.sessionId]?.throughSeq??-1)).map(([id,r])=>({...r,id}));
 }
 export function reduce(snapshot,batch,draft,{now=Date.now(),author,verdict=null,predecessor=null}={}){
-  validateDraft(batch,draft,{ownerLibrary:snapshot.ownerLibrary,reflections:snapshot.reflections});validateHistoryReferences(draft,snapshot.entries);if(!author)throw Error('missing maintenance author');
+  validateDraft(batch,draft,{ownerLibrary:snapshot.ownerLibrary,reflections:snapshot.reflections,groupNames:snapshot.groupNames});validateHistoryReferences(draft,snapshot.entries);if(!author)throw Error('missing maintenance author');
   const state=structuredClone(snapshot.state),before=state.cursors[batch.sessionId]??{throughSeq:-1,prefixHash:null};
   state.sourceOwners??={};
   const owner=state.sourceOwners[batch.sessionId];
@@ -429,7 +431,7 @@ export function reduce(snapshot,batch,draft,{now=Date.now(),author,verdict=null,
   const seed=parseInt(hash(batch.id).slice(0,8),16);
   const ownerLibrary=snapshot.ownerLibrary!==false&&batch.transport?.kind!=='qq-channel'&&!batch.transport?.group;
   const traits=ownerLibrary?activeTraits(reflections):[];
-  const {view,shards,selection,picked}=composeView({entries,now,seed,countPicks:true,granularity:snapshot.representations,libraryId:batch.libraryId,traits,ownerLibrary});
+  const {view,shards,selection,picked}=composeView({entries,now,seed,countPicks:true,granularity:snapshot.representations,libraryId:batch.libraryId,traits,ownerLibrary,groupNames:snapshot.groupNames});
   state.lastSelection={batchId:batch.id,at:iso,seed,ids:picked.map(p=>p.entry.id??null),diagnostics:selection.diagnostics};
   return {files:{'库/②模糊/条目.jsonl':entries.map(e=>JSON.stringify(e)).join('\n')+(entries.length?'\n':''),'库/②模糊/②模糊.md':renderView(view,now),'_状态/适应层.md':adaptation(snapshot.adaptation,reflections),'_状态/关系.json':json(relation),'_状态/运行时/reflections.json':json(reflections),'_状态/运行时/state.json':json(state)},view,shards,cursor:state.cursors[batch.sessionId]};
 }

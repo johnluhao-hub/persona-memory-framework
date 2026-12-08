@@ -83,6 +83,7 @@ function project(e, scored) {
     topics: isAnchorMethod(e.granularity?.method)?null:Array.isArray(e.topics) && e.topics.length ? e.topics.slice(0, 3) : null,
     text: e.text,
     ...(e.granularity?{granularity:e.granularity}:{}),
+    ...(e.groupLabels?{groupLabels:e.groupLabels}:{}),
     direction: e.direction,
     occurredAt: e.occurredAt ?? e.createdAt ?? null,
     // 保留旧格式标记以兼容历史视图；实际读取由共享投影检查正文及引号。

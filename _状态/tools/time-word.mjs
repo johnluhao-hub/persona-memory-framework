@@ -58,17 +58,20 @@ export function relativeTimeWordMatch(text) {
 
 // Diagnostics only. A generated text may be materialized from anchors, so name
 // every actual authoring field as well as the resulting text; never rewrite it.
-export function timelessMemoryIssues(memory, prefix='memory') {
+export function memoryNarrativeFields(memory) {
   const fields=[['text',memory?.text],['anchors.event',memory?.anchors?.event],['anchors.attitude',memory?.anchors?.attitude],['anchors.warm',memory?.anchors?.warm],['anchors.keywords.event',memory?.anchors?.keywords?.event],['anchors.keywords.attitude',memory?.anchors?.keywords?.attitude]];
   if(Array.isArray(memory?.anchors?.details))memory.anchors.details.forEach((s,i)=>fields.push(['anchors.details['+i+']',s]));
-  return fields.flatMap(([key,value])=>{
+  return fields;
+}
+export function timelessMemoryIssues(memory, prefix='memory') {
+  return memoryNarrativeFields(memory).flatMap(([key,value])=>{
     const terms=typeof value==='string'?[...new Set(unquotedTerms(value,REL_TIME_RE))]:[];
     return terms.length?[{path:prefix+'.'+key,terms}]:[];
   });
 }
 
 // 只把成对引号内的时间词当引用。未闭合引号不掩盖它；英文缩写中的撇号不算开引号。
-function unquotedTerms(text, pattern) {
+export function outsideQuotations(text, allow = () => true) {
   const pairs = new Map([['“', '”'], ['「', '」'], ['『', '』'], ['‘', '’'], ['"', '"'], ["'", "'"], ['`', '`']]);
   const stack = [], ranges = [];
   for (let i = 0; i < text.length; i++) {
@@ -84,9 +87,13 @@ function unquotedTerms(text, pattern) {
       stack.push({start: i, close: pairs.get(c)});
     }
   }
-  const matches = text.matchAll(new RegExp(pattern.source, 'g'));
-  return Array.from(matches).filter(match => !ranges.some(([start, end]) =>
-    match.index >= start && match.index + match[0].length <= end)).map(match => match[0]);
+  for (const [start,end] of ranges.reverse()) {
+    if (allow(text.slice(start+1,end-1))) text=text.slice(0,start)+'\0'+text.slice(end);
+  }
+  return text;
+}
+function unquotedTerms(text, pattern) {
+  return Array.from(outsideQuotations(text).matchAll(new RegExp(pattern.source,'g')), m=>m[0]);
 }
 
 /**

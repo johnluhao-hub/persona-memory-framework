@@ -1,4 +1,4 @@
-# v0.11.36 导入与验收说明
+# v0.11.37 导入与验收说明
 
 用途：在另一台 Windows 电脑创建新的人格库。现有活库只能备份后更新代码与接入器，不得用此包的空状态覆盖。先核实目标库根、实际 profile、真实预设 ID 和目录执行权限。
 
@@ -9,7 +9,7 @@
 将下载的 ZIP 与同名 .sha256 放在同一文件夹。在该文件夹打开 PowerShell，先核对传输完整性：
 
 ```powershell
-$zip = '人格框架-v0.11.36-纯净测试包.zip'
+$zip = '人格框架-v0.11.37-纯净测试包.zip'
 $expected = ((Get-Content -LiteralPath ($zip + '.sha256') -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'ZIP 的 SHA-256 不符' }
 ```

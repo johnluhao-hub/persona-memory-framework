@@ -1,3 +1,4 @@
+import {groupDirectory} from './qq-channel.mjs';
 import {queuedEvidence,queuedStatus,supplementReady} from './qq-evidence-repair.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -328,7 +329,7 @@ function snapshot(root){
     const candidates=[...working.view.items,...(working.view.pool??[]),...(working.view.coverage??[])];
     if(candidates.every(row=>!historyPins[row.entryId]||row.granularity?.decisionId===historyPins[row.entryId].decisionId))corrected.workingMemoryPinKey=corrected.historyPinKey;
   }
-  return {expected,state,reflections,representations,publishedIds:working?.view?.items?.map(item=>item.entryId)??[],ownerLibrary:isOwnerLibrary(config(root)),workingMemory:working?.files?.['库/②模糊/②模糊.md']??null,workingMemoryCommit:working?.commitId??null,incidentLabels:incidentLabels(root,state,reflections),entries,relation:readJson(inside(root,'_状态/关系.json'),null),adaptation:readBytes(inside(root,'_状态/适应层.md'))?.toString('utf8')??'# 适应层\n<!-- adapt:begin -->\n<!-- adapt:end -->\n',...corrected};
+  return {expected,state,reflections,representations,groupNames:groupDirectory(root,config(root)),publishedIds:working?.view?.items?.map(item=>item.entryId)??[],ownerLibrary:isOwnerLibrary(config(root)),workingMemory:working?.files?.['库/②模糊/②模糊.md']??null,workingMemoryCommit:working?.commitId??null,incidentLabels:incidentLabels(root,state,reflections),entries,relation:readJson(inside(root,'_状态/关系.json'),null),adaptation:readBytes(inside(root,'_状态/适应层.md'))?.toString('utf8')??'# 适应层\n<!-- adapt:begin -->\n<!-- adapt:end -->\n',...corrected};
 }
 export async function drain(root,{generate,review,cacheContext,groupPersona,generatedDraftSchema,author,signal,maxJobs=1,now=Date.now}={}){
   if(typeof generate!=='function'||typeof review!=='function'||!author)throw Error('controlled generator, independent review call and author required');
@@ -349,7 +350,7 @@ export async function drain(root,{generate,review,cacheContext,groupPersona,gene
     });
     if(!claim)break;
     const {token}=claim,dir=jobDir(root,claim.batch.id),audit=path.join(dir,'attempts',token);
-    const admission={newAdmission:generatedDraftSchema!==undefined,ownerLibrary:claim.snapshot.ownerLibrary,reflections:claim.snapshot.reflections};
+    const admission={newAdmission:generatedDraftSchema!==undefined,ownerLibrary:claim.snapshot.ownerLibrary,reflections:claim.snapshot.reflections,groupNames:claim.snapshot.groupNames};
     let batch=claim.batch,candidate=null,verdict=null,machineValidated=false,semanticRejected=false;
     try{
       signal?.throwIfAborted();

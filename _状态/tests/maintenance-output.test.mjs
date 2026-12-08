@@ -244,12 +244,13 @@ test('QQ event windows distinguish current assistant speech from member turns in
 });
 
 test('nickname time words receive identity guidance without exempting time wording or altering old memory',()=>{
- const b={...batch(),transport:{kind:'qq-channel'},messages:[{seq:1,role:'user',text:'[QQ 11 今天] 我做完训练了。',speakers:[{speakerId:'11',speakerName:'今天',text:'我做完训练了。'}]}]};
+ const b={...batch(),transport:{kind:'qq-channel',group:true},messages:[{seq:1,role:'user',text:'[QQ 11 今天] 我做完训练了。',speakers:[{speakerId:'11',speakerName:'今天',text:'我做完训练了。'}]}]};
  const d=draft();d.schema=2;d.events[0].citations=[{seq:1,quote:'我做完训练了。'}];
  d.events[0].memory={type:'shi',arousal:'弱',direction:'中',text:'群友今天说做完了训练。',anchors:{schema:1,event:'群友今天说做完了训练。',attitude:'',details:[]},evidence:{hasOutcome:false,confirmed:false,corrected:false}};
  const before=json(d);assert.throws(()=>validateDraft(b,d),/timeless event expression/);assert.equal(json(d),before);
- d.events[0].memory.text=d.events[0].memory.anchors.event='群友QQ11说做完了训练。';assert.doesNotThrow(()=>validateDraft(b,d));
- d.events[0].memory.text=d.events[0].memory.anchors.event='群友QQ11说今天做完了训练。';assert.throws(()=>validateDraft(b,d),/timeless event/);
+ d.events[0].memory.text=d.events[0].memory.anchors.event='群友QQ11说做完了训练。';assert.throws(()=>validateDraft(b,d),/events\[0\].memory.text 含群成员帐号/);
+ d.events[0].memory.text=d.events[0].memory.anchors.event='群友「今天」说做完了训练。';assert.doesNotThrow(()=>validateDraft(b,d));
+ d.events[0].memory.text=d.events[0].memory.anchors.event='群友「今天」说今天做完了训练。';assert.throws(()=>validateDraft(b,d),/timeless event/);
 });
 test('malformed generation and review outputs have separate repair paths, without guessing JSON',()=>{
  assert.deepEqual(parseMaintenanceOutput('```json\n{"a":1}\n```','generation'),{a:1});
@@ -401,4 +402,35 @@ test('a real group event and a newly expressed first-person impression travel th
  for(const changes of [{relation:{...wire.relation,delta:1}},{patterns:[{}]},{observations:[{}]}]){
   assert.throws(()=>validateDraft(b,{...d,...changes}),/cannot change owner relationship/);
  }
+});
+
+test('group narratives block account numbers field by field, with an exception for actual quoted speech',async()=>{
+ const {assertGroupNarratives,batchMemberNames}=await import('../tools/runtime/qq-channel.mjs');
+ const id='23456789',b={transport:{kind:'qq-channel',group:true},messages:[{role:'user',speakers:[{speakerId:id,speakerName:id,text:'原句号码是'+id},{speakerId:'44',speakerName:'今天休息',text:'好'}]}]};
+ assert.deepEqual(batchMemberNames(b,{[id]:'微风'}),{[id]:'群友 微风','44':'群友「今天休息」'});
+ assert.equal(batchMemberNames(b)[id],'那位群友');
+ for(const [field,mem] of [['text',{text:id}],['event',{anchors:{event:'群友<'+id+'>'}}],['attitude',{anchors:{attitude:id}}],['details',{anchors:{details:[id]}}],['warm',{anchors:{warm:id}}],['keywords.event',{anchors:{keywords:{event:id}}}],['keywords.attitude',{anchors:{keywords:{attitude:id}}}]]){
+  assert.throws(()=>assertGroupNarratives(mem,b,{},'memory'),e=>e.message.includes(field)&&e.message.includes('群成员帐号'));
+ }
+ for(const text of ['群友说「原句号码是'+id+'」。','我记得那本书花了12000元。','型号 AX10000。'])assert.doesNotThrow(()=>assertGroupNarratives({text},b,{},'memory'));
+ for(const text of ['空降的陌生号码 87654321','“编出来的'+id+'”','「原句号码是'+id])assert.throws(()=>assertGroupNarratives({text},b,{},'memory'),/群成员帐号/);
+ assert.doesNotThrow(()=>assertGroupNarratives({text:id},{...b,transport:{kind:'qq-owner-private'}},{},'memory'));
+});
+test('group projections use the latest usable scoped card, preserve ledger and hide identifying metadata',async()=>{
+ const {groupDirectory,projectGroupWording}=await import('../tools/runtime/qq-channel.mjs');
+ const {publicExpression}=await import('../tools/runtime/reconstruction.mjs');
+ const fs=await import('node:fs'),os=await import('node:os'),path=await import('node:path');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'group-cards-'));
+ try{
+  const id='34567890',cfg={libraryId:'fixture',qqChannel:{key:'group:1'}};
+  for(const [n,card,time,audience] of [['a','旧名',1,'group:1'],['b','明天再聊',3,'group:1'],['c',id,4,'group:1'],['d','别群卡',9,'group:2'],['e','较早卡',2,'group:1']]){
+   const dir=path.join(root,'_状态/运行时/jobs',n);fs.mkdirSync(dir,{recursive:true});
+   fs.writeFileSync(path.join(dir,'evidence.json'),JSON.stringify({libraryId:'fixture',transport:{group:true,audience},messages:[{speakers:[{speakerId:id,speakerName:card,time}]}]}));
+  }
+  const names=groupDirectory(root,cfg),entry={id:'entry',text:'发言人<'+id+'>和'+id+'说好，密码还是765432。',topics:[id]};
+  assert.equal(names[id],'明天再聊');assert.equal(groupDirectory(root,{libraryId:'other'}),null);
+  const item=publicExpression(projectGroupWording(entry,names),Date.now());
+  assert.equal(item.text,'群友「明天再聊」和群友「明天再聊」说好，密码还是765432。');
+  assert.equal(item.groupLabels,undefined);assert.ok(!JSON.stringify(item).includes(id));assert.ok(entry.text.includes(id));
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
