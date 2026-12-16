@@ -1,4 +1,5 @@
-import {groupDirectory} from './qq-channel.mjs';
+import {CHAR_BUDGET} from '../memory-select.mjs';
+import {groupProjection} from './qq-channel.mjs';
 import {queuedEvidence,queuedStatus,supplementReady} from './qq-evidence-repair.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,11 +10,11 @@ import {config,configFile,hash,json,atomic,readJson,readBytes,digest,runtimeDir,
 import {withLibraryLock} from './lock.mjs';
 import {commit,recover,published} from './transaction.mjs';
 import {readSource,capture,verifyBatch,EVIDENCE_BUDGET} from './source.mjs';
-import {reduce,validateDraft,validateObservations,validateHistoryReferences,initialReflections,receiptsAhead,followsRange} from './domain.mjs';
+import {reduce,reviewHistoryKey,validateDraft,validateObservations,validateHistoryReferences,initialReflections,receiptsAhead,followsRange} from './domain.mjs';
 import {snapshot as sessionSnapshot,persistIndex as persistSessionIndex} from './session-index.mjs';
 import {sourceFiles,duplicateSourceIds,batchEnabled,workspaceBindings,isOwnerLibrary} from './workspaces.mjs';
 import {syncFilm} from './film-sync.mjs';
-import {GROUP_MACHINE_REASON,MAIN_MACHINE_REASON,needsIndependentReview,REVIEW_CONTRACT,validateVerdict} from './maintenance-output.mjs';
+import {GROUP_MACHINE_REASON,MAIN_MACHINE_REASON,needsIndependentReview,assertPreferenceConsistency,REVIEW_CONTRACT,validateVerdict} from './maintenance-output.mjs';
 import {incidentLabels} from './maintenance-context.mjs';
 import {reconstructionStore} from './reconstruction-jobs.mjs';
 import {pinnedAnchorView,REPRESENTATIONS} from './reconstruction.mjs';
@@ -97,7 +98,7 @@ export function discover(root,{scanCache,excludedSessionIds=new Set()}={}){
       if(!fs.existsSync(statusFile)){atomic(statusFile,json({state:'PENDING',attempts:0,nextAt:0,recovered:true}));issues.push({file:statusFile,code:'RECOVERED_QUEUE_STATUS',reason:'status.json missing after evidence.json; restored PENDING (interrupted enqueue)'});}
     }
     const queued=pending(root),jobs=queued.map(j=>j.batch.id),chains=sourceChains(state,queued);
-    let scanned=0,skipped=0;const filmSources=[];
+    let scanned=0,skipped=0,partialSources=0;const filmSources=[];
     const rows=sourceFiles(c,projectKey,{issues}),duplicates=duplicateSourceIds(rows);
     for(const [id,conflicts] of duplicates)issues.push({code:'SESSION_ID_CONFLICT',id,files:conflicts.map(r=>r.file),reason:'duplicate source id; none of these sources is queued'});
     for(const {file,id,workspace} of rows){
@@ -108,7 +109,7 @@ export function discover(root,{scanCache,excludedSessionIds=new Set()}={}){
       catch(error){issues.push({code:'SOURCE_STAT',file,reason:error.message});continue;}
       const cached=scanCache?.get(file);
       if(cached?.fingerprint===fingerprint&&cached.revision===c.workspaceRevision){skipped++;issues.push(...cached.issues);continue;}
-      const fileIssues=[];
+      const fileIssues=[]; let partial=false;
       try{
         const s=readSource(file,c);scanned++;
         if(s.header.id!==id)throw Object.assign(Error('source header session id disagrees with directory'),{code:'IDENTITY'});
@@ -130,7 +131,17 @@ export function discover(root,{scanCache,excludedSessionIds=new Set()}={}){
           if(cursor&&hash(s.prefix(cursor.throughSeq))!==cursor.prefixHash)throw Error('processed source prefix changed; film snapshot not advanced');
           filmSources.push(s);
         }
-        const batch=capture(s,c,previous,c.qqChannel?{maxEvidenceChars:16000}:{});if(!batch)continue;
+        let batch;
+        try {batch=capture(s,c,previous,c.qqChannel?{maxEvidenceChars:16000}:{});}
+        catch(error){
+          // Only an indivisible group turn can use the separate bounded exception.
+          if(error.code!=='PARTITION'||s.classification.transport?.kind!=='qq-channel'||s.classification.transport.group!==true)throw error;
+          const first=s.events.find(e=>e.seq>(previous?.throughSeq??-1)&&e.seq<=s.throughSeq&&e.type==='turn/end'&&e.data?.reason?.kind==='completed');
+          if(!first)throw error;
+          batch=capture({...s,throughSeq:first.seq,boundary:'turn/end'},c,previous,{maxEvidenceChars:24000});
+        }
+        if(!batch)continue;
+        partial=batch.throughSeq<s.throughSeq;
         // capture() already slices oversized backlogs at a completed turn; this stays as
         // a hard assertion so a future regression cannot silently queue an unbounded slice.
         if(JSON.stringify(batch.messages).length>EVIDENCE_BUDGET)throw Error('evidence batch exceeds maintenance budget after partition; manual partition required');
@@ -139,13 +150,13 @@ export function discover(root,{scanCache,excludedSessionIds=new Set()}={}){
         if(!fs.existsSync(path.join(dest,'status.json')))atomic(path.join(dest,'status.json'),json({state:'PENDING',attempts:0,nextAt:0}));
         jobs.push(batch.id);
       }catch(e){fileIssues.push({file,code:e.code??'SOURCE',reason:e.message});}
-      finally{issues.push(...fileIssues);if(!fileIssues.some(i=>i.code==='RETRY'))scanCache?.set(file,{fingerprint,revision:c.workspaceRevision,issues:fileIssues});}
+      finally{issues.push(...fileIssues);if(partial){partialSources++;scanCache?.delete(file);}else if(!fileIssues.some(i=>i.code==='RETRY'))scanCache?.set(file,{fingerprint,revision:c.workspaceRevision,issues:fileIssues});}
     }
     let film;
     try{film=syncFilm(root,filmSources);issues.push(...film.issues);}
     catch(error){film={appended:0,issues:[{code:'FILM_SYNC',reason:error.message}]};issues.push(...film.issues);}
     if(film.issues.length)for(const s of filmSources)scanCache?.delete(s.file);
-    const result={at:new Date().toISOString(),jobs,issues,scanned,skipped,film};
+    const result={at:new Date().toISOString(),jobs,issues,scanned,skipped,partialSources,film};
     atomic(path.join(runtimeDir(root),'discovery.json'),json(result));
     // 追平派生索引：这一步在业务提交之后，写失败只报告、不回滚，也不影响 jobs。
     result.sessionIndex=touchSessionIndex(root);
@@ -323,13 +334,15 @@ function snapshot(root){
     const pin=pinnedAnchorView(entry,representations);
     if(pin)historyPins[entry.id]=pin;
   }
+  const projection=groupProjection(root,config(root),entries);
+  Object.assign(historyPins,projection.contextPins);
   const corrected=Object.keys(historyPins).length?{historyPins,historyPinKey:hash(json(Object.entries(historyPins).map(([id,p])=>[id,p.decisionId])))}:{};
-  const working=published(root,{budgetChars:800});
+  const working=published(root,{budgetChars:CHAR_BUDGET.total});
   if(corrected.historyPinKey&&working?.view&&!working.viewError){
     const candidates=[...working.view.items,...(working.view.pool??[]),...(working.view.coverage??[])];
     if(candidates.every(row=>!historyPins[row.entryId]||row.granularity?.decisionId===historyPins[row.entryId].decisionId))corrected.workingMemoryPinKey=corrected.historyPinKey;
   }
-  return {expected,state,reflections,representations,groupNames:groupDirectory(root,config(root)),publishedIds:working?.view?.items?.map(item=>item.entryId)??[],ownerLibrary:isOwnerLibrary(config(root)),workingMemory:working?.files?.['库/②模糊/②模糊.md']??null,workingMemoryCommit:working?.commitId??null,incidentLabels:incidentLabels(root,state,reflections),entries,relation:readJson(inside(root,'_状态/关系.json'),null),adaptation:readBytes(inside(root,'_状态/适应层.md'))?.toString('utf8')??'# 适应层\n<!-- adapt:begin -->\n<!-- adapt:end -->\n',...corrected};
+  return {expected,state,reflections,representations,...projection,publishedIds:working?.view?.items?.map(item=>item.entryId)??[],ownerLibrary:isOwnerLibrary(config(root)),workingMemory:working?.files?.['库/②模糊/②模糊.md']??null,workingMemoryCommit:working?.commitId??null,incidentLabels:incidentLabels(root,state,reflections),entries,relation:readJson(inside(root,'_状态/关系.json'),null),adaptation:readBytes(inside(root,'_状态/适应层.md'))?.toString('utf8')??'# 适应层\n<!-- adapt:begin -->\n<!-- adapt:end -->\n',...corrected};
 }
 export async function drain(root,{generate,review,cacheContext,groupPersona,generatedDraftSchema,author,signal,maxJobs=1,now=Date.now}={}){
   if(typeof generate!=='function'||typeof review!=='function'||!author)throw Error('controlled generator, independent review call and author required');
@@ -359,7 +372,8 @@ export async function drain(root,{generate,review,cacheContext,groupPersona,gene
       const accepted=readJson(path.join(dir,'accepted.json'),null);
       const pinKey=claim.snapshot.historyPinKey;
       const sameHistory=accepted?.historyPinKey===pinKey;
-      const needsModel=d=>needsIndependentReview(batch,d,batch.transport?.kind==='qq-channel'&&batch.transport.group===true&&d.events.some(e=>e.memory)
+      const historyFor=d=>reviewHistoryKey(d,claim.snapshot.entries);
+      const needsModel=d=>!!historyFor(d)||needsIndependentReview(batch,d,batch.transport?.kind==='qq-channel'&&batch.transport.group===true&&d.events.some(e=>e.memory)
         ?{personaPresets:claim.snapshot.state.identity.personaPresets,personaText:groupPersona?.(batch)??readBytes(inside(root,'库/①人格.md'))?.toString('utf8')??''}:{});
       // A pre-upgrade acceptance is not a review under the current contract.
       // Only pending work is reconsidered. Completed receipts stay immutable.
@@ -369,7 +383,8 @@ export async function drain(root,{generate,review,cacheContext,groupPersona,gene
         try{
           validateDraft(batch,accepted.draft,admission);
           verdict=validateVerdict(accepted.verdict,{draft:accepted.draft});
-          if(![GROUP_MACHINE_REASON,MAIN_MACHINE_REASON].includes(verdict.reason)||!needsModel(accepted.draft))draft=accepted.draft;
+          if(accepted.incidentHistoryKey===historyFor(accepted.draft)&&
+            (![GROUP_MACHINE_REASON,MAIN_MACHINE_REASON].includes(verdict.reason)||!needsModel(accepted.draft)))draft=accepted.draft;
         }catch{/* Revalidate a current candidate and obtain a fresh independent decision. */}
       }
       if(draft){
@@ -425,10 +440,12 @@ export async function drain(root,{generate,review,cacheContext,groupPersona,gene
         atomic(path.join(audit,'review.json'),json(verdict));
         verdict=validateVerdict(verdict,{draft:candidate});
         if(!verdict.accept){semanticRejected=true;throw Object.assign(Error('semantic review rejected: '+verdict.reason),{code:'REVISION'});}
+        // Never cache an acceptance that contradicts a direct user statement.
+        assertPreferenceConsistency(batch,candidate);
         withLibraryLock(root,()=>{
           const status=readJson(path.join(dir,'status.json'));if(status.token!==token)throw Object.assign(Error('lease superseded'),{code:'RETRY'});
           atomic(path.join(dir,'review.json'),json(verdict));atomic(path.join(dir,'draft.json'),json(candidate));
-          atomic(path.join(dir,'accepted.json'),json({reviewContract:REVIEW_CONTRACT,prefixHash:batch.prefixHash,evidenceHash:hash(json(batch)),draftHash:hash(json(candidate)),draft:candidate,verdict,attempt:token,...(pinKey?{historyPinKey:pinKey}:{})}));
+          atomic(path.join(dir,'accepted.json'),json({reviewContract:REVIEW_CONTRACT,incidentHistoryKey:historyFor(candidate),prefixHash:batch.prefixHash,evidenceHash:hash(json(batch)),draftHash:hash(json(candidate)),draft:candidate,verdict,attempt:token,...(pinKey?{historyPinKey:pinKey}:{})}));
           atomic(path.join(dir,'status.json'),json({...status,revision:null,repairContext:null,reviewRetry:null,reviewFormatFailures:0,forceGenerate:false,errorCode:null}));
         });draft=candidate;
       }
@@ -439,9 +456,10 @@ export async function drain(root,{generate,review,cacheContext,groupPersona,gene
         const active=config(root);
         if(!batchEnabled(active,batch)||duplicateSourceIds(sourceFiles(active,projectKey,{issues:[]})).has(batch.sessionId))throw Object.assign(Error('workspace disabled or conflicting source appeared during maintenance'),{code:'SCOPE_CHANGED'});
         if(hash(json(queuedEvidence(dir)))!==hash(json(claim.batch)))throw Object.assign(Error('evidence revision superseded this lease'),{code:'RETRY'});
-        verifyBatch(claim.batch,active);
+        const rechecked=verifyBatch(claim.batch,active);
+        if(json(rechecked.transport?.botMemberIds??[])!==json(batch.transport?.botMemberIds??[]))throw Object.assign(Error('group bot policy changed during maintenance'),{code:'RETRY'});
         const current=snapshot(root);
-        if(current.historyPinKey!==pinKey)throw Object.assign(Error('reviewed memory projection changed before commit; obtain a new independent review'),{code:'RETRY'});
+        if(current.historyPinKey!==pinKey||reviewHistoryKey(draft,current.entries)!==historyFor(draft))throw Object.assign(Error('reviewed memory projection changed before commit; obtain a new independent review'),{code:'RETRY'});
         const currentSource=readSource(batch.sourcePath,config(root));
         if(currentSource.classification.kind!=='main'||hash(currentSource.prefix(batch.throughSeq))!==batch.prefixHash)throw Object.assign(Error('source changed before commit'),{code:'REJECTED'});
         // Reuse the SAME validated semantic decision after a harmless competing
@@ -454,8 +472,9 @@ export async function drain(root,{generate,review,cacheContext,groupPersona,gene
             throw Object.assign(Error('paused predecessor no longer permits this disjoint range'),{code:'RETRY'});
           predecessor=position.predecessor;
         }
+        assertPreferenceConsistency(batch,draft);
         let prepared;
-        try{prepared=reduce(current,batch,draft,{now:now(),author,verdict,predecessor});}catch(e){throw Object.assign(e,{code:e.code??'REVISION'});}
+        try{prepared=reduce(current,batch,draft,{now:now(),author:typeof author==='function'?author():author,verdict,predecessor});}catch(e){throw Object.assign(e,{code:e.code??'REVISION'});}
         if(!batch.repair&&prepared.cursor?.throughSeq>batch.throughSeq&&hash(currentSource.prefix(prepared.cursor.throughSeq))!==prepared.cursor.prefixHash)
           throw Object.assign(Error('previously settled tail no longer matches the source'),{code:'REJECTED'});
         commit(root,{key:'batch:'+batch.id,changes:prepared.files,expected:current.expected,view:prepared.view,shards:prepared.shards});

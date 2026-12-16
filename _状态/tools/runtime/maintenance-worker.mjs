@@ -59,7 +59,7 @@ async function maintain(root,request,signal,scanCache,invoke,selectExecutor){
   let lastRun=request.lastRun,modelReady=false,result=[],error=null,summaryValue,reconstruction=null;
   const summary=()=>{
     const s=status(root);
-    atomic(path.join(runtimeDir(root),'maintenance-state.json'),json({at:new Date().toISOString(),lastRun,pending:s.pending.map(j=>({id:j.id,state:j.state,blockedBy:j.blockedBy,error:j.error??null})),issues:s.discovery?.issues??[]}));
+    atomic(path.join(runtimeDir(root),'maintenance-state.json'),json({at:new Date().toISOString(),lastRun,pending:s.pending.map(j=>({id:j.id,state:j.state,blockedBy:j.blockedBy,error:j.error??null})),issues:s.discovery?.issues??[],partialSources:s.discovery?.partialSources??0}));
     return s;
   };
   try{
@@ -99,7 +99,7 @@ async function maintain(root,request,signal,scanCache,invoke,selectExecutor){
     }
   }catch(e){lastRun.phase='error';lastRun.error=e.message;error=errorData(e);}
   finally{summaryValue=summary();try{reconstruction=reconstructionStatus(root);}catch(e){lastRun.reconstruction={error:e.message};}}
-  return {result,lastRun,modelReady,error,pending:summaryValue.pending,reconstruction};
+  return {result,lastRun,modelReady,error,pending:summaryValue.pending,moreSource:result.length>0&&summaryValue.discovery?.partialSources>0,reconstruction};
 }
 
 if(!isMainThread&&workerData?.root){

@@ -4,7 +4,7 @@ import {sourceFiles} from './workspaces.mjs';
 import {projectKey} from '../film-connect.mjs';
 import {readSource} from './source.mjs';
 import {collectQQOwnerEvidence} from './qq-owner.mjs';
-import {collectQQChannelEvidence} from './qq-channel.mjs';
+import {collectQQChannelEvidence,recallProjection} from './qq-channel.mjs';
 import {published} from './transaction.mjs';
 import {classifySession} from './source-provenance.mjs';
 const text=b=>(b??[]).filter(x=>x.type==='text').map(x=>x.text??'').join('\n');
@@ -19,9 +19,13 @@ function queryTerms(query){
   for(const [word] of clean.matchAll(/[a-z0-9]+(?:[.+_-][a-z0-9]+)*|[\p{Script=Han}]+|[\p{L}\p{N}]+/gu)){
     if(['的','是','了','我','一下','型号','帮忙'].includes(word))continue;
     terms.set(word,3);
-    if(word.length>=5&&/^[\p{Script=Han}]+$/u.test(word)){
+    if(word.length>=3&&/^[\p{Script=Han}]+$/u.test(word)){
+      let single='';
       for(const {segment,isWordLike} of wordsZh.segment(word)){
-        if(isWordLike&&segment.length>=2&&!terms.has(segment))terms.set(segment,1);
+        // ICU may split a two-character noun (烧鸡、战棋) into two singletons.
+        const term=segment.length===1?single+segment:segment;
+        if(isWordLike&&term.length>=2&&!terms.has(term))terms.set(term,1);
+        single=isWordLike&&segment.length===1?segment:'';
       }
     }
   }
@@ -40,9 +44,10 @@ export function recallQQ(root,{key,sessionId,query,cursor,limit=6}={}){
   const c=config(root);if(!c)throw Error('memory library unavailable');
   const issues=[],files=sourceFiles(c,projectKey,{issues});if(issues.length)throw Error('memory source listing incomplete');
   const current=files.find(r=>r.id===sessionId);if(!current)throw Error('conversation source not registered');
-  const active=readSource(current.file,c),scope=active.classification.transport;
+  const limits={maxCompressedBytes:64*1024*1024,maxDecodedBytes:128*1024*1024};
+  const active=readSource(current.file,c,limits),scope=active.classification.transport;
   if(active.classification.kind!=='main'||scope?.key!==key)throw Error('conversation memory scope rejected');
-  const binding={libraryId:c.libraryId,key,queryHash:hash(query)};
+  const binding={scopeHash:hash(JSON.stringify([c.libraryId,key])),queryHash:hash(query)};
   let after=null;
   if(cursor){
     const v=parse(Buffer.from(String(cursor),'base64url').toString()),a=v?.after;
@@ -56,7 +61,7 @@ export function recallQQ(root,{key,sessionId,query,cursor,limit=6}={}){
   let checked=0;
   for(const row of files.sort((a,b)=>fs.statSync(b.file).mtimeMs-fs.statSync(a.file).mtimeMs)){
     if(!authorized.has(row.id))continue;
-    const source=readSource(row.file,c,{maxCompressedBytes:64*1024*1024,maxDecodedBytes:128*1024*1024}),s=source.classification.transport;
+    const source=row.id===sessionId?active:readSource(row.file,c,limits),s=source.classification.transport;
     if(source.classification.kind!=='main'||s?.key!==key)continue;
     checked++;
     const view=structuredClone(s);
@@ -78,17 +83,18 @@ export function recallQQ(root,{key,sessionId,query,cursor,limit=6}={}){
       }
     }
     const collect=s.kind==='qq-channel'?collectQQChannelEvidence:collectQQOwnerEvidence;
+    const projection=recallProjection(view);
     const evidence=collect(source.events,{fromSeq:0,throughSeq:Number.MAX_SAFE_INTEGER},view);
     for(const m of evidence.messages){
-      const body=m.text.normalize('NFKC').toLowerCase();
+      const shown=projection.message(m),body=shown.normalize('NFKC').toLowerCase();
       let score=0,first=Infinity;
       for(const [term,weight] of words){
         const pos=body.indexOf(term);
         if(pos>=0){score+=weight;first=Math.min(first,pos);}
       }
       if(!score)continue;
-      const start=Math.max(0,Math.min(first,m.text.length)-100),end=Math.min(m.text.length,start+700);
-      matches.push({score,sessionId:source.header.id,seq:m.seq,time:m.time,timeBasis:m.timeBasis??'dsh-delivery',role:m.role,text:m.text.slice(start,end),excerpt:start>0||end<m.text.length,...(m.speakers?{speakerIds:[...new Set(m.speakers.map(p=>p.speakerId))]}:{})});
+      const start=Math.max(0,Math.min(first,shown.length)-100),end=Math.min(shown.length,start+700);
+      matches.push({score,sessionId:source.header.id,seq:m.seq,time:m.time,timeBasis:m.timeBasis??'dsh-delivery',role:m.role,text:shown.slice(start,end),excerpt:start>0||end<shown.length});
     }
   }
   const remaining=matches.filter(row=>!after||compare(row,after)>0).sort(compare);
@@ -100,5 +106,5 @@ export function recallQQ(root,{key,sessionId,query,cursor,limit=6}={}){
   }
   const bundle=published(root,{topic:query});
   const now=config(root);if(JSON.stringify(now)!==JSON.stringify(c)||classifySession(active.header,now).transport?.key!==key)throw Error('conversation grant changed during recall');
-  return {ok:true,key,kind:'scoped-source-recall',memory:!after?(bundle?.files?.['库/②模糊/②模糊.md']??''):undefined,matches:rows,complete,nextCursor,checkedSessions:checked,issues:errors,notice:'本会话原话/已发送答复的只读检索；节选不是全文，不代表新经历或已审记忆。不同群、其他私聊与主人的私聊互不共享。'};
+  return {ok:true,scope:scope.group?'group':'private',kind:'scoped-source-recall',memory:!after?recallProjection(scope).clean(bundle?.files?.['库/②模糊/②模糊.md']??''):undefined,matches:rows,complete,nextCursor,checkedSessions:checked,issues:errors,notice:'本会话原话/已发送答复的只读检索；节选不是全文，不代表新经历或已审记忆。不同群、其他私聊与主人的私聊互不共享。'};
 }

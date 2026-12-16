@@ -14,10 +14,23 @@ export function readJson(file, fallback) {
 export function atomic(file, value) {
   fs.mkdirSync(path.dirname(file), {recursive:true});
   const temp = file + '.' + randomUUID() + '.tmp';
+  // A Windows reader can briefly hold the replace target open. Only retry the
+  // replaceable status snapshot, never a journal, lock or business write.
+  const transient=process.platform==='win32'&&path.basename(file)==='maintenance-state.json';
+  const stamp=()=>{const s=fs.statSync(file,{bigint:true,throwIfNoEntry:false});return s?[s.ino,s.ctimeNs,s.mtimeNs,s.size].join(':'):null;};
+  const initial=transient?stamp():null;
   let fd;
   try {
     fd = fs.openSync(temp, 'wx'); fs.writeFileSync(fd, value); fs.fsyncSync(fd);
-    fs.closeSync(fd); fd = undefined; fs.renameSync(temp, file);
+    fs.closeSync(fd); fd = undefined;
+    for(let attempt=0;;attempt++){
+      try{fs.renameSync(temp,file);break;}
+      catch(error){
+        if(!transient||attempt>=3||!['EPERM','EACCES','EBUSY'].includes(error.code))throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,15*(2**attempt));
+        if(stamp()!==initial)throw error;
+      }
+    }
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
     if (fs.existsSync(temp)) fs.unlinkSync(temp);

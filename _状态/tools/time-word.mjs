@@ -63,9 +63,9 @@ export function memoryNarrativeFields(memory) {
   if(Array.isArray(memory?.anchors?.details))memory.anchors.details.forEach((s,i)=>fields.push(['anchors.details['+i+']',s]));
   return fields;
 }
-export function timelessMemoryIssues(memory, prefix='memory') {
+export function timelessMemoryIssues(memory, prefix='memory', project=text=>text) {
   return memoryNarrativeFields(memory).flatMap(([key,value])=>{
-    const terms=typeof value==='string'?[...new Set(unquotedTerms(value,REL_TIME_RE))]:[];
+    const terms=typeof value==='string'?[...new Set(unquotedTerms(project(value),REL_TIME_RE))]:[];
     return terms.length?[{path:prefix+'.'+key,terms}]:[];
   });
 }

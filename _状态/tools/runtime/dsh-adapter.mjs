@@ -119,7 +119,7 @@ export function loadPersonaRules(root,relationText,options={}){
 
 // Current views have already rendered their metadata. Historical viewless bundles
 // can still contain the old renderer's trailing tags and HTML diagnostic blocks.
-function memoryForConversation(bundle,rules){
+export function memoryForConversation(bundle,rules){
   let text=bundle.files['库/②模糊/②模糊.md']??'';
   const header=memoryHeader.join('\n');
   if(rules.metadata.protocolViewMode==='standard-guide'&&text.replaceAll('\r\n','\n').startsWith(header))text=text.replaceAll('\r\n','\n').slice(header.length).trimStart();
@@ -303,7 +303,7 @@ export function applyAdapter(ctx,{root,codeRoot=root,createUserMessage,timeoutMs
     lastRun={startedAt:new Date().toISOString(),agentId:agent.id,phase:'flushing',routeReady:false};
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(timeoutMs),...(outerSignal?[outerSignal]:[])]);
     if(timer){clearTimeout(timer);timer=null;}
-    let modelReady=false,pending=[],reconstruction=null;
+    let modelReady=false,moreSource=false,pending=[],reconstruction=null;
     const work=(async()=>{
       const failed=new Set(),owners=[agent,...agents.values()].filter((a,i,all)=>all.indexOf(a)===i&&!deadAgents.has(a)&&matches(a));
       if(!owners.length){lastRun.phase='waiting-source';return [];}
@@ -318,7 +318,7 @@ export function applyAdapter(ctx,{root,codeRoot=root,createUserMessage,timeoutMs
       const outcome=await background.run({lastRun,owners:owners.map(owner=>({id:owner.id,cwd:owner.session.header.cwd})),excluded:[...failed],capacityIds},
         {signal,call:request=>call(request.config,request.system,request.input,signal,request.auditDir,request.kind),
           onExecutor:id=>{const owner=owners.find(owner=>owner.id===id);runningAgent=owner;if(!owner||deadAgents.has(owner))controller?.abort();}});
-      lastRun=outcome.lastRun;modelReady=outcome.modelReady;pending=outcome.pending;reconstruction=outcome.reconstruction;
+      lastRun=outcome.lastRun;modelReady=outcome.modelReady;pending=outcome.pending;moreSource=outcome.moreSource;reconstruction=outcome.reconstruction;
       if(!lastRun.reconstruction?.error)for(const id of capacityIds)capacityRequests.delete(id);
       if(outcome.error)report(Object.assign(Error(outcome.error.message),outcome.error));
       return outcome.result;
@@ -333,6 +333,7 @@ export function applyAdapter(ctx,{root,codeRoot=root,createUserMessage,timeoutMs
         // Already queued work follows its bounded retry clock, even when a new
         // idle event arrived mid-run. The QQ scan interval still applies to new work.
         if(jobs.length&&owner&&modelReady)schedule(owner,Math.min(60000,Math.max(1000,Math.min(...jobs.map(j=>j.nextAt))-Date.now())) ,true);
+        else if(moreSource&&owner&&modelReady)schedule(owner,1000,true);
         else if(dirty&&owner)schedule(owner);
         else if(reconstruction?.enabled&&owner&&modelReady)schedule(owner,reconstruction.nextWakeMs);
       }catch(e){report(e);}}

@@ -12,6 +12,8 @@ import {invokePartitionedReview} from './reconstruction-proof-review.mjs';
 import {verbatimBudget,pinnedAnchorView} from './reconstruction.mjs';
 import {reviewWork,reviewFailureKind} from './review-checkpoints.mjs';
 import {composeView} from './domain.mjs';
+import {isOwnerLibrary} from './workspaces.mjs';
+import {groupProjection} from './qq-channel.mjs';
 import {renderView} from './view.mjs';
 
 const ENTRY='库/②模糊/条目.jsonl';
@@ -176,38 +178,58 @@ export function setWarmOverride(root,entryId,{sourceHash,suspended,author,reason
   return withLibraryLock(root,()=>{recover(root);return apply();});
 }
 export function setAnchorTier(root,entryId,{sourceHash,tier,author,reason,preview=false,restoreHidden=false}={}){
-  if(!/^[a-f0-9]{64}$/.test(sourceHash??'')||![null,'hot','warm','cold','hidden'].includes(tier)||
-    ![author,reason].every(s=>typeof s==='string'&&s.trim()))throw Error('anchor tier requires source hash, a valid tier or explicit release, author and reason');
+  return setAnchorTiers(root,[{entryId,sourceHash,tier,restoreHidden}],{author,reason,preview}).results[0];
+}
+// One audited transaction, with the same per-entry bindings and reversibility
+// as pin-tier. Never update the original ledger or a maintenance receipt here.
+export function setAnchorTiers(root,requests,{author,reason,preview=false,libraryId}={}){
+  if(!Array.isArray(requests)||!requests.length||new Set(requests.map(x=>x?.entryId)).size!==requests.length)
+    throw Error('anchor tier batch requires unique entries');
+  if(![author,reason].every(s=>typeof s==='string'&&s.trim()))throw Error('anchor tier requires source hash, a valid tier or explicit release, author and reason');
   const apply=()=>{
-    const identity=config(root),db=reconstructionStore(root)??(identity&&emptyRepresentations(identity.libraryId));
-    const all=entries(root),entry=all.find(e=>e.id===entryId);
-    if(!db||!entry||semanticHash(entry)!==sourceHash)throw Error('anchor tier source/version or library mismatch');
-    const anchored=anchorVariants(entry,sourceHash,db.libraryId);
-    const prior=pinnedAnchorView(entry,db);
-    if(restoreHidden){
-      if(tier!==null)throw Error('restore requires release of a hidden tier');
-      const history=(db.anchorTierHistory??[]).filter(r=>r.entryId===entryId&&r.sourceHash===sourceHash);
-      tier=prior?.tier==='hidden' ? history.at(-2)?.tier??null : prior?.tier??null;
-    }
-    const legacySource=!entry.anchors&&!entry.anchorAdmission;
-    const legacyWithdrawal=(legacySource||anchored?.method==='anchor-prefix')&&(tier==='hidden'||tier===null);
-    if(anchored?.method!=='anchor-keywords'&&!legacyWithdrawal)throw Error('anchor tier requires a verified keyword admission or a verified legacy admission for withdrawal');
-    const representationId=tier===null||tier==='hidden'?null:tier==='hot'?entry.anchorAdmission.entryHash:anchored.variants.find(v=>v.tier===tier).id;
-    if(tier==='warm'&&db.warmOverrideHistory?.findLast(r=>r.variantId===representationId)?.suspended)throw Error('requested warm representation is suspended');
-    const binding={libraryId:db.libraryId,entryId,sourceHash,admissionHash:entry.anchorAdmission?.entryHash??null,...(legacySource?{legacySource:true}:{}),tier,representationId};
-    const result={...binding,previousTier:prior?.tier??null,unchanged:(prior?.tier??null)===tier,preview};
-    if(preview||result.unchanged)return result;
-    const body={...binding,author,reason,at:new Date().toISOString()},row={...body,id:hash(json(body))};
-    db.anchorTierHistory=[...(db.anchorTierHistory??[]),row];validateRepresentations(db);
-    const key='anchor-tier:'+randomUUID(),now=Date.now(),seed=parseInt(hash(key).slice(0,8),16),markdown='库/②模糊/②模糊.md';
-    const {view}=composeView({entries:all,now,seed,granularity:db,libraryId:db.libraryId,traits:storedTraits(root)});
-    commit(root,{key,changes:{[REPRESENTATIONS]:json(db),[markdown]:renderView(view,now)},
-      expected:{[REPRESENTATIONS]:digest(readBytes(inside(root,REPRESENTATIONS))),[markdown]:digest(readBytes(inside(root,markdown)))}});
-    return {...result,decisionId:row.id};
+    const identity=config(root),markdown='库/②模糊/②模糊.md';
+    if(!identity||(libraryId!==undefined&&identity.libraryId!==libraryId))throw Error('anchor tier source/version or library mismatch');
+    const expected=Object.fromEntries([ENTRY,REPRESENTATIONS,markdown,'_状态/运行时/reflections.json'].map(f=>[f,digest(readBytes(inside(root,f)))]));
+    const db=reconstructionStore(root)??emptyRepresentations(identity.libraryId);
+    const all=entries(root),byId=new Map(all.map(e=>[e.id,e])),changes=[];
+    const results=requests.map(request=>{
+      const {entryId,sourceHash,restoreHidden=false,expectedDecisionId}=request;
+      let {tier}=request;
+      if(!entryId||!/^[a-f0-9]{64}$/.test(sourceHash??'')||![null,'hot','warm','cold','hidden'].includes(tier))
+        throw Error('anchor tier requires source hash, a valid tier or explicit release, author and reason');
+      const entry=byId.get(entryId);
+      if(!entry||semanticHash(entry)!==sourceHash)throw Error('anchor tier source/version or library mismatch');
+      const anchored=anchorVariants(entry,sourceHash,db.libraryId),prior=pinnedAnchorView(entry,db);
+      if(expectedDecisionId!==undefined&&expectedDecisionId!==(prior?.decisionId??null))throw Error('anchor tier decision changed');
+      if(restoreHidden){
+        if(tier!==null)throw Error('restore requires release of a hidden tier');
+        const history=(db.anchorTierHistory??[]).filter(r=>r.entryId===entryId&&r.sourceHash===sourceHash);
+        tier=prior?.tier==='hidden'?history.at(-2)?.tier??null:prior?.tier??null;
+      }
+      const legacySource=!entry.anchors&&!entry.anchorAdmission;
+      const legacyWithdrawal=(legacySource||anchored?.method==='anchor-prefix')&&(tier==='hidden'||tier===null);
+      if(anchored?.method!=='anchor-keywords'&&!legacyWithdrawal)throw Error('anchor tier requires a verified keyword admission or a verified legacy admission for withdrawal');
+      const representationId=tier===null||tier==='hidden'?null:tier==='hot'?entry.anchorAdmission.entryHash:anchored.variants.find(v=>v.tier===tier).id;
+      if(tier==='warm'&&db.warmOverrideHistory?.findLast(r=>r.variantId===representationId)?.suspended)throw Error('requested warm representation is suspended');
+      const binding={libraryId:db.libraryId,entryId,sourceHash,admissionHash:entry.anchorAdmission?.entryHash??null,...(legacySource?{legacySource:true}:{}),tier,representationId};
+      const result={...binding,previousTier:prior?.tier??null,unchanged:(prior?.tier??null)===tier,preview};
+      if(preview||result.unchanged)return result;
+      const body={...binding,author,reason,at:new Date().toISOString()},row={...body,id:hash(json(body))};
+      changes.push(row);
+      return {...result,decisionId:row.id};
+    });
+    if(!changes.length)return {results,commitId:null};
+    db.anchorTierHistory=[...(db.anchorTierHistory??[]),...changes];validateRepresentations(db);
+    const key='anchor-tier:'+randomUUID(),now=Date.now(),seed=parseInt(hash(key).slice(0,8),16);
+    const {view}=composeView({entries:all,now,seed,granularity:db,libraryId:db.libraryId,traits:storedTraits(root),
+      ownerLibrary:isOwnerLibrary(identity),...groupProjection(root,identity,all)});
+    const commitId=commit(root,{key,changes:{[REPRESENTATIONS]:json(db),[markdown]:renderView(view,now)},expected});
+    return {results,commitId};
   };
   if(preview)return apply();
   return withLibraryLock(root,()=>{recover(root);return apply();});
 }
+
 function jobs(root){const dir=path.join(base(root),'jobs');return fs.existsSync(dir)?fs.readdirSync(dir).filter(k=>/^[a-f0-9]{64}$/.test(k)).map(k=>({job:readJson(path.join(dir,k,'input.json'),null),status:readJson(path.join(dir,k,'status.json'),{state:'PENDING',attempts:0})})).filter(x=>x.job):[];}
 function capacityIds(root,all){return readJson(path.join(base(root),'capacity.json'),[]).filter(r=>all.some(e=>e.id===r.entryId&&semanticHash(e)===r.sourceHash)).map(r=>r.entryId);}
 export function reconstructionStatus(root,{now=Date.now()}={}){

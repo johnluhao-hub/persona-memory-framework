@@ -3,7 +3,8 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {workspaceFor} from './workspaces.mjs';
 import {qqOwnerScope} from './qq-owner.mjs';
-import {qqChannelScope} from './qq-channel.mjs';
+import {qqChannelScope,groupBotIds,displayDatedCards} from './qq-channel.mjs';
+import {timelessMemoryIssues} from '../time-word.mjs';
 const object=v=>v!==null && typeof v==='object' && !Array.isArray(v);
 const str=v=>typeof v==='string' && v.trim().length>0;
 const windows=p=>/^[a-z]:[\\/]/i.test(p)||/^[/\\]{2}/.test(p);
@@ -23,6 +24,7 @@ export function classifySession(header,identity){
   const workspace=workspaceFor(identity,header.cwd);
   if(!workspace||!workspace.personaPresets.includes(header.agentPreset))return {kind:'foreign',reason:'工作区未登记/已停用，或人格不同'};
   const transport=workspace.sourceGate?(workspace.sourceGate.kind==='qq-channel'?qqChannelScope:qqOwnerScope)(header,workspace.sourceGate,identity.libraryId):null;
+  if(transport?.group)transport.botMemberIds=groupBotIds(identity,transport);
   if(workspace.sourceGate&&!transport)return {kind:'foreign',reason:'QQ owner 私聊来源校验未通过'};
   if(header.origin && !['main','user','interactive'].includes(header.origin))return {kind:'uncertain',reason:'未知 origin'};
   return {kind:'main',reason:'工作区与人格一致，无委派标记',workspaceId:workspace.id,projectId:workspace.projectId??null,installedAt:workspace.installedAt,...(transport?{transport,historyAuthorized:transport.historyAuthorized}: {})};
@@ -59,7 +61,7 @@ export function collectEvidence(events,options){
 export function humanQuoteSources(message){
   if(message?.role!=='user'||typeof message.text!=='string')return [];
   if(!Array.isArray(message.speakers))return [{text:message.text,refPart:''}];
-  return message.speakers.flatMap((speaker,index)=>typeof speaker?.text==='string'&&message.text.includes(speaker.text)?[{text:speaker.text,refPart:'.s'+index,speakerId:speaker.speakerId,speakerName:speaker.speakerName}]:[]);
+  return message.speakers.flatMap((speaker,index)=>!speaker?.contextOnly&&typeof speaker?.text==='string'&&message.text.includes(speaker.text)?[{text:speaker.text,refPart:'.s'+index,speakerId:speaker.speakerId,speakerName:speaker.speakerName}]:[]);
 }
 // A reply/forward header quotes someone else's words. Keep disjoint runs of
 // the actual speaker's own text; deleting a header must never join two quotes.
@@ -138,6 +140,24 @@ export function groupQuoteLines(batch,{seq,quote,quoteRef},at='citation'){
   }
   return matches.filter(row=>quoteRef.startsWith(row.refPrefix));
 }
+
+// This projection is local to the time-word diagnostic. It grants no new
+// citation, never changes the candidate, and excludes ambiguous speaker rows.
+export function eventTimeIssues(batch,event,prefix){
+  if(batch?.transport?.kind!=='qq-channel'||batch.transport.group!==true||!Array.isArray(event?.citations))
+    return timelessMemoryIssues(event?.memory,prefix);
+  const names=[];
+  for(const citation of event.citations){
+    if(!citation||typeof citation.quote!=='string')continue;
+    // A previous malformed draft may also be inspected for feedback. An
+    // invalid quoteRef must not throw here or earn a name exemption.
+    let rows;try{rows=groupQuoteLines(batch,citation);}catch{continue;}
+    if(rows.length&&new Set(rows.map(r=>r.speakerId)).size===1)names.push(...rows.map(r=>r.speakerName));
+  }
+  return timelessMemoryIssues(event.memory,prefix,text=>displayDatedCards(text,names));
+}
+
+
 export function eventIdentity(batch,citations){
   const legacyId=makeEvidenceId(batch.libraryId,batch.sessionId,citations.map(c=>c.seq));
   const lines=new Set(),physicalLines=new Set();

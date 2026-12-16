@@ -121,6 +121,16 @@ export function doctor(root,{deep=false,now=Date.now(),pidAlive=pid=>{try{proces
       add('host',alive?'ok':'warn',alive?'Recorded process ID responds; port ownership and behavior are not certified by this check.':'Recorded adapter process is not present.',{pid:loaded.pid,processPresent:alive,portOwnership:'not_checked'},alive?null:'Inspect the actual DSH process and port before restarting anything.');
     }
   }catch(e){add('deployment','error',short(e),{},'Inspect adapter-loaded.json and the immutable release manifest.');}
+  // Queue emptiness does not certify collection. Report the latest observation independently.
+  try{
+    const discovery=read(inside(root,'_状态/运行时/discovery.json'),true);
+    if(discovery){
+      if(!Array.isArray(discovery.issues)) throw Error('Missing discovery issue list');
+      if(discovery.partialSources>0)add('discovery-tail','warn','A bounded scan left completed turns to collect.',{at:discovery.at,count:discovery.partialSources},'Check the next scan before reporting completion.');
+      const codes=discovery.issues.map(i=>String(i?.code??'UNKNOWN').slice(0,64));
+      if(codes.length)add('discovery','warn','Source discovery reported issues before enqueue.',{at:discovery.at,count:codes.length,codes:[...new Set(codes)].slice(0,20)},'Inspect discovery.json and source boundaries before judging queue progress.');
+    }
+  }catch(e){add('discovery','warn','Source discovery could not be checked.',{},'Inspect discovery.json.');}
   try{
     const jobsDir=inside(root,'_状态/运行时/jobs'),ids=fs.existsSync(jobsDir)?fs.readdirSync(jobsDir).filter(id=>JOB.test(id)):[];
     if(ids.length>5000)throw Error('queue exceeds bounded inspection limit (5000 jobs)');

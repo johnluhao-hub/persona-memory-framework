@@ -19,7 +19,7 @@ import {isAnchorMethod} from './fuzzy-anchors.mjs';
  *   · 旧 bundle 没有 pool/coverage：读取端退回已选条目，不猜、不补。
  */
 
-import {memoryHeader} from './runtime-policy-view.mjs';
+import {memoryHeader,memoryHeaderAt} from './runtime-policy-view.mjs';
 import {createHash} from 'node:crypto';
 import {resolveExpression,validateExpression} from './reconstruction.mjs';
 import {memoryTimeText, hasRelativeTimeWord} from '../time-word.mjs';
@@ -621,8 +621,8 @@ export function renderPlan(view, now = Date.now(), opts = {}) {
 }
 
 /** 把渲染计划拼成正文；旧相对词以历史原话标注，原文不改。 */
-export function textOfPlan(plan) {
-  const out = [...memoryHeader, ''];
+export function textOfPlan(plan,{staticHeader=false}={}) {
+  const out = [...(staticHeader?memoryHeaderAt(plan.now):memoryHeader), ''];
   for (const item of plan.items) {
     out.push(`- ${memoryTimeText(item.text, item.occurredAt, plan.now)}`);
   }
@@ -637,5 +637,5 @@ export function textOfPlan(plan) {
  * @param {{topic?:string,limit?:number,budgetChars?:number,exploreSlots?:number,seed?:number}} [opts]
  */
 export function renderView(view, now = Date.now(), opts = {}) {
-  return textOfPlan(renderPlan(view, now, opts));
+  return textOfPlan(renderPlan(view, now, opts),{staticHeader:true});
 }

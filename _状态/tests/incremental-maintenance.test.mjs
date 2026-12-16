@@ -1,11 +1,42 @@
 import test from 'node:test';
+import {driftScore} from '../tools/memory-select.mjs';
 import assert from 'node:assert/strict';
 import {modelInput,DRAFT_SYSTEM,REVIEW_SYSTEM} from '../tools/runtime/prompts.mjs';
 import {retrieveHistory,RETRIEVAL_LIMITS} from '../tools/runtime/maintenance-context.mjs';
 import {hash,json} from '../tools/runtime/storage.mjs';
 import {makeEvidenceId} from '../tools/runtime/source-provenance.mjs';
-import {reduce,validateHistoryReferences,lexicalMentions} from '../tools/runtime/domain.mjs';
+import {reduce,reviewHistoryKey,validateHistoryReferences,lexicalMentions} from '../tools/runtime/domain.mjs';
 import {runMaintenancePhase} from '../tools/runtime/maintenance-flow.mjs';
+
+
+test('review binds only the referenced lineage, including implicit direction changes, concurrent inserts and duplicates',()=>{
+  const d={events:[{incident:' Apple ',memory:{direction:'淡'}}]},old={...memory('1'),incidentId:hash('apple')};
+  assert.equal(reviewHistoryKey(d,[]),undefined);
+  const key=reviewHistoryKey(d,[old]);assert.ok(key);
+  assert.equal(reviewHistoryKey(d,[{...old,selectedCount:17},memory('other')]),key);
+  assert.notEqual(reviewHistoryKey(d,[old,{...old,id:'next',attitudeVersion:2}]),key);
+  assert.ok(reviewHistoryKey({events:[...d.events,...d.events]},[]));
+});
+test('an out-of-order change cannot revive the old attitude, even after a reaffirmation; newer evidence still works',()=>{
+  const time=batch.messages[0].time,label='紫晶钟楼旅行',day=86400000;
+  const old={...memory('old','原有态度'),direction:'淡',incidentId:hash(label),lastEvidenceAt:new Date(time).toISOString(),occurredAt:new Date(time-day).toISOString(),mentions:[]};
+  const d={schema:1,review:'合成回归',events:[{incident:label,citations:[{seq:1,quote:batch.messages[0].text}],memory:{type:'shi',arousal:'中',direction:'亮',text:'紫晶钟楼那次旅行，逐渐释然',evidence:{hasOutcome:false,confirmed:false,corrected:false}}}],patterns:[],observations:[],relation:{delta:0,why:'无关系变化',citations:[]}};
+  for(const offset of [-2*day,-1,0,1,day])for(const marker of [undefined,'changed']){
+    const candidate=structuredClone(d);if(marker)candidate.events[0].memory.attitude=marker;
+    const current=structuredClone(batch);current.messages[0].time=time+offset;
+    const s=reduce(snapshot([old]),current,candidate,{now:time+day*3,author:'synthetic/test'});
+    const rows=s.files['库/②模糊/条目.jsonl'].trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length,offset>0?2:1);assert.equal(rows.at(-1).direction,offset>0?'亮':'淡');
+    if(offset>0){
+      assert.equal(Date.parse(rows[1].lastSeen),time+offset);
+      assert.equal(Date.parse(rows[1].createdAt),time+day*3);
+      assert.deepEqual(rows[1].directionTrail,['淡','亮']);assert.ok(driftScore(rows[1])>0);
+      assert.equal(rows[0].directionTrail,undefined);
+    }
+    assert.equal(rows[0].text,old.text);assert.equal(Object.keys(JSON.parse(s.files['_状态/运行时/reflections.json']).events).length,1);
+    assert.ok(JSON.parse(s.files['_状态/运行时/state.json']).receipts[batch.id]);
+  }
+});
 
 const memory=(i,text='Unrelated archive record '+i)=>({id:'m'+i,text,type:'shi',arousal:'中',direction:'中',incidentId:hash('incident '+i),sourceSession:'s'+i,attitudeVersion:1,lastSeen:'2026-01-01',citations:[{seq:1,quote:text}],evidence:{hasOutcome:false,confirmed:false,corrected:false}});
 const batch={id:'new-batch',libraryId:'synthetic-library',sessionId:'new-session',fromSeq:0,throughSeq:2,previousPrefixHash:null,prefixHash:'new',messages:[{seq:1,role:'user',time:1792000000000,text:'我又想起紫晶钟楼那次旅行'}, {seq:2,role:'assistant',time:1792000001000,text:'那次旅行很特别。'}],views:[]};
@@ -208,5 +239,30 @@ test('owner working memory supplies a reusable incident ref without loading unre
     return {events:[{incidentRef:request.input.incidentCatalog.rows[0].ref,memory:null}]};
   });
   assert.equal(result.events[0].incident,old.incident);
-  assert.deepEqual(JSON.parse(modelInput({batch:plain,snapshot:{...s,ownerLibrary:false},persona:'p'})).incidentCatalog.rows,[]);
+  const scoped={...s,ownerLibrary:false,reflections:{...s.reflections,aboutYou:{secret:{trait:'owner-only-privacy',status:'active',support:[],counter:[]}}}};
+  const group=JSON.parse(modelInput({batch:{...plain,transport:{kind:'qq-channel',group:true}},snapshot:scoped,persona:'p'}));
+  assert.equal(group.ownerProfileAllowed,false);
+  assert.deepEqual(group.incidentCatalog.rows.map(x=>x.incident),[old.incident]);
+  assert.deepEqual(group.reflections.aboutYou,{});
+  assert.doesNotMatch(JSON.stringify(group),/owner-only-privacy/);
+  assert.match(DRAFT_SYSTEM,/近 7 天.*incidentRef.*same.*changed/u);
+});
+
+test('explicit two-character recall finds a unique core, even for a split noun, without counting noise',()=>{
+  const time=batch.messages[0].time,first=time-24*3600000;
+  const old={...memory('meal'),incident:'河堤边新店晚餐约定及后续开销的讨论',lastSeen:first,createdAt:first,lastEvidenceAt:first};
+  const query=(term,text,duplicate=false)=>{
+    const one={...old,anchors:{keywords:{event:term}}},rows=duplicate?[one,{...one,id:'second',incidentId:'other'}]:[one];
+    return lexicalMentions({...snapshot(rows),publishedIds:rows.map(x=>x.id)},{...batch,messages:[{seq:1,role:'user',time,text}]});
+  };
+  for(const word of ['烤肉','相亲','烧鸡','酒馆','战棋']){
+    const recalled='还记得上次那个'+word+'吗';
+    assert.deepEqual(query('晚餐 '+word+' 账单 预算',recalled).map(x=>x.entryId),[old.id],word);
+    assert.equal(query(word,recalled,true).length,0,word);
+    assert.equal(query(word,'我也喜欢'+word).length,0);
+    assert.equal(query(word,'那个'+word+'看着不错').length,0);
+  }
+  for(const word of ['今天','昨天','聊天','那个','感觉','事情','问题','价格','之前','记得','安排'])
+    assert.equal(query(word,'还记得上次那个'+word+'吗').length,0,word);
+  assert.equal(query('烤肉 预算','烤肉预算变了').length,1);
 });

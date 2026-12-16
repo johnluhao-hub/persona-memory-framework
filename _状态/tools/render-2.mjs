@@ -40,12 +40,12 @@
  *   所以这条路要堵死在源头：**用 `--out`，不要用 `>`**。
  */
 
-import {memoryHeader} from './runtime/runtime-policy-view.mjs';
+import {memoryHeaderAt} from './runtime/runtime-policy-view.mjs';
 import { routeCli } from './runtime/staging.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { selectMemories, scoreMemories, makeRng, makeSeededRng, toMs, WAKE_PARAMS, localIso } from './memory-select.mjs';
+import { selectBudgeted, scoreMemories, makeRng, makeSeededRng, toMs, WAKE_PARAMS, localIso } from './memory-select.mjs';
 import { timeWord, hasRelativeTimeWord, memoryTimeText } from './time-word.mjs';
 import { withFileLock, atomicWriteFile } from './file-lock.mjs';
 import { pinnedAnchorView, REPRESENTATIONS, validateRepresentations } from './runtime/reconstruction.mjs';
@@ -193,11 +193,11 @@ function main() {
   const aboutYou = visible.filter(isAboutYou);
   const pool = visible.filter((e) => !isAboutYou(e));
 
-  const picked = selectMemories(pool, K, now, { rng });
+  const {picked} = selectBudgeted({entries:pool,about:aboutYou,k:K,now,rng});
   const pickedIds = new Set(picked.map((p) => p.entry.id));
   const left = pool.filter((e) => !pickedIds.has(e.id));
 
-  const out = [...memoryHeader];
+  const out = memoryHeaderAt(now);
   out.push('');
 
   // ── 回忆层：选秀出来的那十几行 ──

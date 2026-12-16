@@ -3,11 +3,11 @@ import {decodeFrames,splitCompleteLines} from './dsh-codec.mjs';
 import {classifySession,collectEvidence,makeEvidenceId} from './source-provenance.mjs';
 import {hash} from './storage.mjs';
 import {collectQQOwnerEvidence} from './qq-owner.mjs';
-import {collectQQChannelEvidence} from './qq-channel.mjs';
+import {collectQQChannelEvidence,groupContext} from './qq-channel.mjs';
 
 const evidenceOf=(source,range,{freeze=false}={})=>source.classification.transport?.kind==='qq-owner-private'
   ?collectQQOwnerEvidence(source.events,range,source.classification.transport,{freeze,bindings:range.transport?.bindings??null})
-  :source.classification.transport?.kind==='qq-channel'?collectQQChannelEvidence(source.events,range,source.classification.transport,{freeze,bindings:range.transport?.bindings??null}):collectEvidence(source.events,range);
+  :source.classification.transport?.kind==='qq-channel'?collectQQChannelEvidence(source.events,range,source.classification.transport,{freeze,bindings:range.transport?.bindings??null,botMemberIds:freeze?source.classification.transport.botMemberIds:range.transport?.botMemberIds??[]}):collectEvidence(source.events,range);
 const selectRepair=(e,b)=>{if(!b.repair)return e;const keep=new Set(b.repair.addedUserSeqs);const messages=e.messages.filter(m=>m.role!=='user'||keep.has(m.seq));return {...e,messages,humanCount:messages.filter(m=>m.role==='user').length};};
 export function rebindQQBatch(batch,identity){
  const source=readSource(batch.sourcePath,identity);
@@ -58,7 +58,7 @@ export function capture(source,identity,previous,{maxEvidenceChars=EVIDENCE_BUDG
   const sid=source.header.id;
   const views=source.events.filter(e=>e.seq>=fromSeq&&e.seq<=throughSeq&&e.type==='user/message'&&['persona-runtime','persona-runtime-view'].includes(e.data?.source?.kind)).map(e=>({seq:e.seq,commitId:e.data.source.commitId,trials:e.data.source.trials??[]}));
   const closedTurns=source.events.filter(e=>e.seq>=fromSeq&&e.seq<=throughSeq&&e.type==='turn/end').map(e=>({seq:e.seq,reason:e.data?.reason?.kind??'unknown'}));
-  return {schema:1,id:makeEvidenceId(identity.libraryId,sid,[fromSeq,throughSeq]),libraryId:identity.libraryId,sessionId:sid,workspaceId:source.classification.workspaceId??'primary',projectId:source.classification.projectId??null,platform:'dsh',...(source.classification.transport?{transport:{kind:source.classification.transport.kind,audience:source.classification.transport.kind==='qq-channel'?source.classification.transport.key:'owner-private',group:source.classification.transport.group===true,bindings:evidence.bindings}}:{}),fromSeq,throughSeq,prefixHash:hash(source.prefix(throughSeq)),previousPrefixHash:previous?.prefixHash??null,sourcePath:source.file,boundary,checkpointTokens:boundary==='step/end'?source.usage:previous?.checkpointTokens??null,closedTurns,messages:evidence.messages,views,humanCount:evidence.humanCount,capturedAt:new Date().toISOString()};
+  return {schema:1,id:makeEvidenceId(identity.libraryId,sid,[fromSeq,throughSeq]),libraryId:identity.libraryId,sessionId:sid,workspaceId:source.classification.workspaceId??'primary',projectId:source.classification.projectId??null,platform:source.header.platform==='codex'?'codex':'dsh',...(source.classification.transport?{transport:{kind:source.classification.transport.kind,audience:source.classification.transport.kind==='qq-channel'?source.classification.transport.key:'owner-private',group:source.classification.transport.group===true,...(source.classification.transport.botMemberIds?.length?{botMemberIds:source.classification.transport.botMemberIds}:{}),bindings:evidence.bindings}}:{}),fromSeq,throughSeq,prefixHash:hash(source.prefix(throughSeq)),previousPrefixHash:previous?.prefixHash??null,sourcePath:source.file,boundary,checkpointTokens:boundary==='step/end'?source.usage:previous?.checkpointTokens??null,closedTurns,messages:evidence.messages,views,humanCount:evidence.humanCount,capturedAt:new Date().toISOString()};
 }
 
 // Messages grow monotonically with throughSeq, so binary-search the latest completed
@@ -101,5 +101,10 @@ export function verifyBatch(batch,identity){
   if(source.classification.kind!=='main'||source.header.id!==batch.sessionId||hash(source.prefix(batch.throughSeq))!==batch.prefixHash)throw Object.assign(Error('queued evidence no longer matches source'),{code:'REJECTED'});
   const evidence=selectRepair(evidenceOf(source,batch),batch);
   if(JSON.stringify(evidence.messages)!==JSON.stringify(batch.messages)||evidence.humanCount!==batch.humanCount)throw Object.assign(Error('queued human evidence differs from frozen source'),{code:'REJECTED'});
-  return {...batch,corroboration:corroboration(source,batch.fromSeq,batch.throughSeq)};
+  // Verify the frozen representation first. Tighten pending (including legacy)
+  // evidence with today's policy without mutating or promoting any frozen rows.
+  const scope=source.classification.transport;
+  const bots=scope?.group?[...new Set([...(scope.botMemberIds??[]),...(batch.transport?.botMemberIds??[])])].sort():[];
+  const effective=bots.length?groupContext({...batch,transport:{...batch.transport,botMemberIds:bots}},bots):batch;
+  return {...effective,corroboration:corroboration(source,batch.fromSeq,batch.throughSeq)};
 }

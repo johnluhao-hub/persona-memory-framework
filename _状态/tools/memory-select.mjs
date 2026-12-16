@@ -171,9 +171,11 @@ export function terms(text) {
 // Whole words for event identity. Keep model-authored attitudes out of lexical evidence.
 const segmenter = new Intl.Segmenter('zh', {granularity:'word'});
 const noise = new Set('截图 发图 图片 聊天 讨论 今天 昨天 明天 这几天 他说 她说 群友 主人 助手 群聊 群里 提到 提起 说过 发来 一个 一下 一起 这次 那次 这个 那个 还是 可以 已经 继续 自己 对话 事情 问题 觉得 因为 所以 后来 然后 之前 现在 回复 确认 解释 建议 要求 说明 分享 吐槽 工作 处理 结果 记忆'.split(' '));
+// Reuse the same noise filter when the segmenter splits a short compound.
+export function isEventWord(word){return word.length>=2&&!noise.has(word);}
 export function eventWords(text) {
   const normalized = String(text ?? '').normalize('NFKC').toLowerCase().replace(/十\s*k/g,'10k');
-  return new Set([...segmenter.segment(normalized)].filter(s=>s.isWordLike && s.segment.length >= 2 && !noise.has(s.segment)).map(s=>s.segment));
+  return new Set([...segmenter.segment(normalized)].filter(s=>s.isWordLike && isEventWord(s.segment)).map(s=>s.segment));
 }
 function clusterFeatures(entry) {
   const title = entry.anchors?.keywords?.event ?? '';
@@ -184,9 +186,34 @@ function clusterFeatures(entry) {
   // a comeback). Use these cues only inside the same conversation and day-sized window.
   const round = /对局|战棋|阵容|又开了?一把|又开一局|上一把|下一把/.test(title+' '+facts);
   const gameTitle = /《([^》]+)》/.exec(title+' '+facts)?.[1];
-  return {grams, topics:new Set((entry.topics??[]).filter(Boolean)), round, gameTitle,
+  return {grams,core:corePairs(title||facts.slice(0,90),grams), topics:new Set((entry.topics??[]).filter(Boolean)), round, gameTitle,
     session:entry.sourceSession, time:toMs(entry.occurredAt ?? entry.createdAt), incident:entry.incidentId};
 }
+
+function closeConversation(a,b){
+  if(!a.session||a.session!==b.session||a.time==null||b.time==null||Math.abs(a.time-b.time)>6*HOUR)return false;
+  // The separate game rule permits two different rounds of a named game.
+  if(a.round&&b.round)return false;
+  const size=Math.max(a.core.size,b.core.size);
+  if(!size)return false;
+  let shared=0;
+  for(const token of a.core)if(b.core.has(token))shared++;
+  return shared/size>=0.40;
+}
+function corePairs(text,grams){
+  const pairs=new Set([...grams].filter(w=>/^[\u3400-\u9fff]{2}$/u.test(w)&&isEventWord(w)));
+  // Some ICU dictionaries split short words such as 刷锅. Keep adjacent
+  // singletons; never join across punctuation or adjacent multiword phrases.
+  let prev='';
+  for(const {segment} of segmenter.segment(text)){
+    const one=/^[\u3400-\u9fff]$/u.test(segment);
+    if(one&&prev&&isEventWord(prev+segment))pairs.add(prev+segment);
+    prev=one?segment:'';
+  }
+  return pairs;
+}
+
+
 function sameCluster(a,b) {
   if (a.incident && a.incident===b.incident) return true;
   if (a.round && b.round && a.gameTitle && b.gameTitle && a.gameTitle!==b.gameTitle) return false;
@@ -259,7 +286,7 @@ export function topicBonus(text, topic) {
  * Unicode **码点**计数。
  *
  * 为什么不用 `str.length`：那是 UTF-16 码元数，一个代理对（emoji、生僻字）算两个。
- * 预算说的是「4000 个 Unicode 字符」，就按字符数，不按存储长度。
+ * 预算按 Unicode 码点计算，和存储长度无关。
  */
 export function charCount(value) {
   return [...String(value ?? '')].length;
@@ -269,10 +296,10 @@ export function charCount(value) {
  * 字符预算。
  *
  * `events` 是条数上限；`total` 是**事件正文 + 画像正文**的码点上限。
- * 4000 / 11 ≈ 每条 360 字，而条目正文上限 250 字 —— 正常库不会触发。
+ * 事件与画像合计 800 字，发布、维护和读取共用这一个默认值。
  * 触发时的处理写在 `selectBudgeted` 里：整条跳过，绝不截半句、不改原文、不默默删画像。
  */
-export const CHAR_BUDGET = {events: 11, total: 4000};
+export const CHAR_BUDGET = Object.freeze({events: 11, total: 800});
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 打分
@@ -578,7 +605,11 @@ export function selectMemories(entries, k, now, opts = {}) {
   };
   const available = s => {
     let similar = 0;
-    for (const prior of picked) if (sameCluster(profile(s),profile(prior)) && ++similar >= 2) return false;
+    for(const prior of picked){
+      const a=profile(s),b=profile(prior);
+      if(closeConversation(a,b))return false;
+      if(sameCluster(a,b)&&++similar>=2)return false;
+    }
     return true;
   };
   const take = (s) => {
@@ -636,7 +667,10 @@ export function selectMemories(entries, k, now, opts = {}) {
       const distinct = pool.filter(s => !already(s));
       if (!distinct.length) break;
       const underCap = distinct.filter(available);
-      const choices = underCap.length ? underCap : distinct;
+      // A six-hour continuation has just one resident representative, even
+      // when the older two-per-activity diversity limit needs a fallback.
+      const choices = underCap.length ? underCap : distinct.filter(s=>!picked.some(prior=>closeConversation(profile(s),profile(prior))));
+      if(!choices.length)break;
       const s = choices[pickWeighted(choices, rng)];
       take(s);
       pool.splice(pool.indexOf(s), 1);

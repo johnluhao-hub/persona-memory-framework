@@ -4,14 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {zstdCompressSync} from 'node:zlib';
-import {hash,json,config} from '../tools/runtime/storage.mjs';
+import {hash,json,config,atomic} from '../tools/runtime/storage.mjs';
 import {initialize,discover,drain,status,retry} from '../tools/runtime/scheduler.mjs';
 import {projectKey} from '../tools/film-connect.mjs';
-import {classifySession} from '../tools/runtime/source-provenance.mjs';
-import {collectQQChannelEvidence,qqChannelScope} from '../tools/runtime/qq-channel.mjs';
+import {classifySession,citationCatalog,literalQuoteSources} from '../tools/runtime/source-provenance.mjs';
+import {collectQQChannelEvidence,qqChannelScope,groupProjection} from '../tools/runtime/qq-channel.mjs';
 import {readSource,verifyBatch} from '../tools/runtime/source.mjs';
 import {validateDraft} from '../tools/runtime/domain.mjs';
-import {GROUP_MACHINE_REASON,needsIndependentReview} from '../tools/runtime/maintenance-output.mjs';
+import {GROUP_MACHINE_REASON,assertPreferenceConsistency,needsIndependentReview} from '../tools/runtime/maintenance-output.mjs';
 import {anchoredEntry} from '../tools/runtime/fuzzy-anchors.mjs';
 import {boundQQSurface,canConcludeQQ} from '../tools/runtime/qq-foreground.mjs';
 import {recallQQ} from '../tools/runtime/qq-recall.mjs';
@@ -37,6 +37,51 @@ function queuedHarness(f,handler){
  const ctx={on(n,fn){(hooks[n]??=[]).push(fn);},agents:{list:()=>[]},sessions:{flush:async()=>true},logger:()=>({warn(){}}),llm:{prepareCall:async config=>({config,async *stream(options){const value=await handler(options,{hooks,agent});yield {type:'text-delta',text:typeof value==='string'?value:JSON.stringify(value)};yield {type:'finish',reason:{kind:'stop'}};}})}};
  const adapter=applyAdapter(ctx,{root:f.library,createUserMessage:m=>m,backgroundDelayMs:30*60*1000});return {hooks,agent,adapter,rows,write};
 }
+
+function trustDraft(group,fields={}){
+  const actor=group?'小明':'他',a={schema:2,event:actor+'说喜欢苹果。',attitude:'我听着开心。',details:[],warm:actor+'喜欢苹果。',keywords:{event:'喜欢苹果',attitude:'开心'},...fields};
+  return {...queuedNoOp(),events:[{incident:'apples',citations:[{seq:0,quote:'我喜欢苹果。'}],memory:{type:'shi',arousal:'弱',direction:'亮',text:a.event+a.attitude+a.details.join(''),anchors:a,evidence:{hasOutcome:false,confirmed:false,corrected:false}}}]};
+}
+test('every retained fact is grounded, including actions hidden in impressions and cold keywords',()=>{
+  const f=fixture(),messages=collectQQChannelEvidence(f.events,{fromSeq:0,throughSeq:1},qqChannelScope(f.header,f.gate,f.c.libraryId),{freeze:true}).messages;
+  for(const group of [false,true]){
+    const b=group?{transport:{kind:'qq-channel',group:true},messages}:{messages:[{role:'user',seq:0,text:'我喜欢苹果。',time:100}]};
+    Object.assign(b,{libraryId:f.c.libraryId,sessionId:sid});
+    const subject=group?'小明':'他',check=d=>{validateDraft(b,d,{newAdmission:true,ownerLibrary:!group});return needsIndependentReview(b,d);};
+    assert.equal(check(trustDraft(group)),false);
+    for(const x of [{attitude:'我亲手把照片贴进了相册。'},{warm:subject+'最讨厌苹果。'},{warm:subject+'不喜欢苹果。'},
+      {keywords:{event:'喜欢苹果',attitude:'我贴了照片'}},{keywords:{event:'厌恶苹果',attitude:'开心'}},
+      {details:['后来又买了三箱。']},{event:subject+'说喜欢苹果，还买了三箱。'},{warm:subject+'去果园了。'}])
+      assert.equal(check(trustDraft(group,x)),true,JSON.stringify(x));
+  }
+  for(const text of ['如果我喜欢苹果。','“我喜欢苹果。”是他说的。','我喜欢苹果。才怪。','我喜欢苹果。其实是玩笑。']){
+    const b={messages:[{role:'user',seq:0,text,time:100}]};
+    assert.ok(needsIndependentReview(b,trustDraft(false)));
+    assert.doesNotThrow(()=>assertPreferenceConsistency(b,trustDraft(false,{warm:'他不喜欢苹果。'})));
+  }
+});
+test('a mistaken accepting reviewer cannot publish a direct same-object polarity reversal',async()=>{
+  const f=fixture(),id=discover(f.library).jobs[0];let calls=0;
+  const res=await drain(f.library,{author:'synthetic/trust',generatedDraftSchema:3,
+    generate:async()=>trustDraft(true,{warm:'小明最讨厌苹果。'}),review:async()=>{calls++;return {accept:true,reason:'synthetic erroneous acceptance'}}});
+  assert.equal(calls,1);assert.deepEqual(res,[]);
+  assert.equal(fs.existsSync(path.join(f.library,'_状态/运行时/jobs',id,'accepted.json')),false);
+  const job=status(f.library).pending[0];assert.equal(job.state,'REVISING');assert.match(job.error,/anchors\.warm.*preference/);
+  assert.equal(fs.readFileSync(path.join(f.library,'库/②模糊/条目.jsonl'),'utf8'),'');
+  assert.ok(!JSON.parse(fs.readFileSync(path.join(f.library,'_状态/运行时/state.json'))).receipts[id]);
+});
+test('the cited member clock wins over the surrounding packet when a different member spoke first',async()=>{
+  const f=fixture(),id=discover(f.library).jobs[0];
+  const b=JSON.parse(fs.readFileSync(path.join(f.library,'_状态/运行时/jobs',id,'evidence.json')));
+  const {speakers}=b.messages[0],second=speakers[1].time;
+  assert.ok(second>b.messages[0].time);
+  const d=trustDraft(true,{event:'小红说不喜欢苹果。',warm:'小红不喜欢苹果。',keywords:{event:'不喜欢苹果',attitude:'开心'}});
+  d.events[0].citations=[{seq:0,quote:'我不喜欢苹果。'}];
+  const result=await drain(f.library,{author:'synthetic/trust',generatedDraftSchema:3,generate:async()=>d,review:async()=>({accept:true,reason:'verified'})});
+  assert.deepEqual(result,[id]);
+  assert.equal(Date.parse(JSON.parse(fs.readFileSync(path.join(f.library,'库/②模糊/条目.jsonl'))).occurredAt),second);
+});
+
 const queuedNoOp=()=>({schema:3,review:'合成无事审阅',events:[],patterns:[],observations:[],relation:{delta:0,why:'无关系变化',citations:[]}});
 
 test('QQ queued revision and following range bypass scan interval even after a concurrent idle event',async()=>{
@@ -108,10 +153,10 @@ test('group scheduler admits an empty draft without calling review; raw bytes st
 test('group routing ignores subjective first person and checks factual fields, member identity and whole-batch quote ambiguity',()=>{
   const f=fixture(),messages=collectQQChannelEvidence(f.events,{fromSeq:0,throughSeq:1},qqChannelScope(f.header,f.gate,f.c.libraryId),{freeze:true}).messages;
   const batch={messages,transport:{kind:'qq-channel',group:true}},anchors={event:'小明谈起苹果。',attitude:'我听着开心。',details:[],warm:'小明谈苹果。',keywords:{event:'苹果',attitude:'我开心'}};
-  const memory={anchors,evidence:{hasOutcome:false,confirmed:false,corrected:false}};
+  const memory={anchors:trustDraft(true).events[0].memory.anchors,evidence:{hasOutcome:false,confirmed:false,corrected:false}};
   const event={memory,citations:[{seq:0,quote:'我喜欢苹果。'}]},draft={events:[event]};
   const risk=(b=batch,e=event,identity)=>needsIndependentReview(b,{events:[e]},identity);
-  assert.equal(risk(),false);
+  assert.equal(risk(),false);assert.equal(risk(batch,{...event,memory:{...memory,anchors}}),true);
   for(const replacement of [{event:'我答应了。'},{details:['我去过果园。']},{warm:'我接话。'},{keywords:{event:'我问苹果'}}])
     assert.ok(risk(batch,{...event,memory:{...memory,anchors:{...anchors,...replacement}}}));
   for(const flag of ['hasOutcome','confirmed','corrected'])assert.ok(risk(batch,{...event,memory:{...memory,evidence:{...memory.evidence,[flag]:true}}}));
@@ -165,9 +210,9 @@ test('recall projects scoped human evidence without transport tokens, and reject
 });
 test('Chinese recall ranks meaningful words and model numbers and pages across new arrivals',()=>{
   const f=fixture();
-  function append(text){
+  function append(text,userId='12',sender='小明'){
     const seq=f.events.at(-1).seq+1,time=f.events.at(-1).time+500,messageId='test-'+seq;
-    const m={messageId,userId:'12',sender:'小明',text,time};
+    const m={messageId,userId,sender,text,time};
     const scope=f.manifest.scopes[key];
     scope.messageFacts[messageId]={userId:m.userId,sender:m.sender,time,textHash:hash(text)};
     scope.messageSessions[messageId]=sid;
@@ -189,6 +234,13 @@ test('Chinese recall ranks meaningful words and model numbers and pages across n
   const next=ask(query,{limit:1,cursor:first.nextCursor});
   assert.deepEqual(next.matches.map(m=>m.seq),[partial]);assert.equal(next.complete,true);
   assert.throws(()=>ask('雨伞',{cursor:first.nextCursor}),/cursor/);
+  const barbecue=append('烤肉一份 65 元，@556677889 说 12000 元的 65W 设备太贵了。','886677551','小白');
+  append('烤肉配烧鸡，[QQ 886677551 小白] 问 QQ号：778899112。','556677889','556677889');
+  const page=ask('烤肉价格',{limit:1}),page2=ask('烤肉价格',{limit:1,cursor:page.nextCursor});
+  assert.match(page.matches[0].text,/^\[那位群友\] 烤肉配烧鸡，\[小白\]/);
+  assert.equal(page2.matches[0].seq,barbecue);assert.match(page2.matches[0].text,/\[小白\].*65 元.*12000 元.*65W/);
+  assert.doesNotMatch(JSON.stringify([page,page2])+Buffer.from(page.nextCursor,'base64url'),/group:8|speakerIds|556677889|886677551|778899112|\[QQ /);
+  assert.equal(ask('烤肉价').matches.length,2);assert.equal(ask('烧鸡价格').matches.length,1);
 });
 
 function fakeSession(turns=8){
@@ -342,16 +394,216 @@ test('B2 daily state is stable within a day, recovers after four hours and stays
 test('owner routine admission distinguishes subjective impressions from consequential facts',()=>{
   const anchors={schema:2,event:'他告诉我阳台的番茄红了。',warm:'番茄红了，我喜欢。',details:[],attitude:'我听着开心。',keywords:{event:'番茄',attitude:'开心'}};
   const memory={anchors,evidence:{hasOutcome:false,confirmed:false,corrected:false}};
-  const base={...queuedNoOp(),events:[{memory}]};
+  const base=trustDraft(false);
   for(const batch of [{},{transport:{kind:'qq-owner-private'}}]){
-    const review=d=>needsIndependentReview(batch,d);
+    const review=d=>needsIndependentReview({...batch,messages:[{seq:0,role:'user',time:100,text:'我喜欢苹果。'}]},d);
+    assert.ok(review({...base,events:[{memory}]}));
     assert.equal(review(base),false);assert.equal(review(queuedNoOp()),false);
     for(const key of ['patterns','observations','aboutYou'])assert.ok(review({...base,[key]:[{}]}));
     assert.ok(review({...base,relation:{delta:-1}}));
-    const changed=m=>review({...base,events:[{memory:{...memory,...m}}]});
+    const changed=m=>review({...base,events:[{...base.events[0],memory:{...base.events[0].memory,...m}}]});
     assert.equal(changed({evidence:{...memory.evidence,hasOutcome:true}}),false);
     for(const key of ['confirmed','corrected'])assert.ok(changed({evidence:{...memory.evidence,hasOutcome:true,[key]:true}}));
     for(const attitude of ['same','changed'])assert.ok(changed({attitude}));
     for(const action of ['我答应替他预订。','我们交付了图纸。','承诺交付图纸。'])assert.ok(changed({anchors:{...anchors,event:action}}));
   }
+});
+
+test('Both impression fields route actions to review and bounded evidence remains discoverable',async()=>{
+const results={};
+for(const isGroup of [true,false]){
+ const f=fixture(),id=discover(f.library).jobs[0];
+ const batch=JSON.parse(fs.readFileSync(path.join(f.library,'_状态/运行时/jobs',id,'evidence.json')));
+ if(!isGroup){batch.transport={kind:'qq-owner-private'};batch.messages=[{seq:0,role:'user',text:'我喜欢苹果。',time:Date.now()}]}
+ const sample=(at,k)=>{const draft=queuedNoOp(),a={schema:2,event:isGroup?'小明说喜欢苹果。':'他说喜欢苹果。',attitude:at,details:[],warm:isGroup?'小明喜欢苹果。':'他喜欢苹果。',keywords:{event:'喜欢苹果',attitude:k}};
+ draft.events=[{incident:'apples',citations:[{seq:0,quote:'我喜欢苹果。'}],memory:{type:'shi',arousal:'弱',direction:'亮',text:a.event+a.attitude,anchors:a,evidence:{hasOutcome:false,confirmed:false,corrected:false}}}];
+ return draft;};
+ const cases=[['我听着开心。','开心','subjective'],['我已经把照片发出去了。','我已发出照片','assistant-action'],['我答应替他预订。','我答应了','promise'],['我听着开心。','我已发出照片','cold-action'],['我把照片发了。','开心','action'],['我先前把日子算岔了。','感慨','correction']];
+ for(const [at,k,what]of cases){const draft=sample(at,k);validateDraft(batch,draft,{newAdmission:true,ownerLibrary:!isGroup});assert.equal(needsIndependentReview(batch,draft),what!=='subjective',what);}
+ if(isGroup){
+ let called=0;const queue=await drain(f.library,{author:'synthetic/audit',generate:async()=>sample(cases[1][0],cases[1][1]),review:async()=>{called++;return {accept:false,reason:'No supporting send event.',findings:[{path:'events[0].memory.anchors.attitude',reason:'No assistant message about sending a photo.'}]}}});
+ results.actionProbe={accepted:queue.includes(id),reviewCalls:called,displayed:(published(f.library)?.files?.['库/②模糊/②模糊.md']??'').includes('我已经把照片发出去了')};
+ }
+}
+const f=fixture(),events=[],sc=f.manifest.scopes[key],scanCache=new Map();
+for(let n=0;n<2;n++){
+ const m={messageId:'synthetic'+n,userId:'12',sender:'小明',text:'果园散步'.repeat(1300),time:Date.now()+1000+n};
+ sc.messageSessions[m.messageId]=sid;sc.messageFacts[m.messageId]={userId:m.userId,sender:m.sender,time:m.time,textHash:hash(m.text)};
+ events.push({type:'user/message',seq:2*n,time:m.time,data:{source:{kind:'user'},content:[{type:'text',text:'【本次消息快照】\n'+JSON.stringify({key,messages:[m]})}]}},{type:'turn/end',seq:2*n+1,time:m.time+1,data:{reason:{kind:'completed'}}});
+}
+save(f.bridge,'state/channel-persona-sessions.json',f.manifest);fs.writeFileSync(f.file,zstdCompressSync(Buffer.from([f.header,...events].map(JSON.stringify).join('\n')+'\n')));
+const a=discover(f.library,{scanCache});assert.equal(a.partialSources,1);assert.ok(doctor(f.library).checks.some(c=>c.id==='discovery-tail'&&c.status==='warn'));let signed=0;const done=await drain(f.library,{author:()=>{signed++;return 'synthetic/audit';},generate:async()=>queuedNoOp(),review:async()=>({accept:true,reason:'合成测试'})}),b=discover(f.library,{scanCache}),d=discover(f.library);
+assert.equal(signed,1);assert.equal(b.partialSources,0);results.scanCache={initial:a.jobs.length,firstIssues:a.issues.map(x=>x.code),commits:done.length,warmScan:b.scanned,warmSkipped:b.skipped,warmJobs:b.jobs.length,coldJobs:d.jobs.length};
+
+results.sizes=[];
+for(const len of [2850,3200]){
+ const g=fixture(),m={messageId:'fixture'+len,userId:'12',sender:'小明',text:'果园散步'.repeat(len),time:Date.now()+1000},scope=g.manifest.scopes[key];
+ scope.messageSessions[m.messageId]=sid;scope.messageFacts[m.messageId]={userId:m.userId,sender:m.sender,time:m.time,textHash:hash(m.text)};
+ save(g.bridge,'state/channel-persona-sessions.json',g.manifest);
+ const events=[{type:'user/message',seq:0,time:m.time,data:{source:{kind:'user'},content:[{type:'text',text:'【本次消息快照】\n'+JSON.stringify({key,messages:[m]})}]}},{type:'turn/end',seq:1,time:m.time+1,data:{reason:{kind:'completed'}}}];
+ fs.writeFileSync(g.file,zstdCompressSync(Buffer.from([g.header,...events].map(JSON.stringify).join('\n')+'\n')));
+ const found=discover(g.library),checks=doctor(g.library).checks;
+ results.sizes.push({len,jobs:found.jobs.length,issues:found.issues.map(e=>e.code),flagged:checks.some(c=>c.id==='discovery'&&c.status==='warn')});
+}
+
+assert.deepEqual(results.actionProbe,{accepted:false,reviewCalls:1,displayed:false});
+assert.deepEqual(results.scanCache,{initial:1,firstIssues:[],commits:1,warmScan:1,warmSkipped:0,warmJobs:1,coldJobs:1});
+assert.deepEqual(results.sizes,[{len:2850,jobs:1,issues:[],flagged:false},{len:3200,jobs:0,issues:['PARTITION'],flagged:true}]);
+});
+
+test('QQ finishes a partial scan on the same source without needing an extra message',async()=>{
+ const f=fixture();let generations=0;
+ const h=queuedHarness(f,async()=>{generations++;return queuedNoOp();});
+ try{
+  const scope=f.manifest.scopes[key];
+  for(let n=0;n<2;n++){
+   const m={messageId:'extra'+n,userId:'12',sender:'小明',text:'果园散步'.repeat(1300),time:Date.now()+4000+n*2};
+   scope.messageSessions[m.messageId]=sid;scope.messageFacts[m.messageId]={userId:m.userId,sender:m.sender,time:m.time,textHash:hash(m.text)};
+   h.rows.push({type:'user/message',seq:3+n*2,time:m.time,data:{source:{kind:'user'},content:[{type:'text',text:'【本次消息快照】\n'+JSON.stringify({key,messages:[m]})}]}},{type:'turn/end',seq:4+n*2,time:m.time+1,data:{reason:{kind:'completed'}}});
+  }
+  save(f.bridge,'state/channel-persona-sessions.json',f.manifest);h.write();
+  await h.adapter.maintain(h.agent);assert.equal(generations,1);
+  await waitQueued(()=>generations>=2&&status(f.library).pending.length===0);
+  assert.equal(generations,2);assert.equal(status(f.library).discovery.partialSources,0);
+ }finally{await h.hooks.dispose[0]();}
+});
+
+test('Windows status snapshot retry is bounded and does not overwrite a concurrent update',{skip:process.platform!=='win32'},t=>{
+ const f=path.join(base,'maintenance-state.json'),move=fs.renameSync;let calls=0,mode='once';
+ t.mock.method(fs,'renameSync',(from,to)=>{
+   calls++;if(mode==='concurrent')fs.writeFileSync(to,'newer');
+   if(mode!=='once'||calls===1)throw Object.assign(Error('transient'),{code:'EPERM'});return move(from,to);
+ });
+ atomic(f,'first');assert.equal(calls,2);assert.equal(fs.readFileSync(f,'utf8'),'first');
+ mode='busy';calls=0;assert.throws(()=>atomic(f,'second'),{code:'EPERM'});assert.equal(calls,4);
+ calls=0;assert.throws(()=>atomic(path.join(base,'ledger.json'),'value'),{code:'EPERM'});assert.equal(calls,1);
+ mode='concurrent';calls=0;assert.throws(()=>atomic(f,'third'),{code:'EPERM'});assert.equal(calls,1);assert.equal(fs.readFileSync(f,'utf8'),'newer');
+});
+
+
+test('multiple messages allow ordinary free impressions but cannot hide a single-quote preference reversal',()=>{
+  const text='外面刚下过雨，窗台上的薄荷又冒了两片新叶。',q='我喜欢苹果。';
+  for(const transport of [undefined,{kind:'qq-owner-private'},{kind:'qq-channel',group:true}]){
+    const group=!!transport?.group,subject=group?'小明':'他',message=(seq,t)=>({seq,text:t,time:100+seq,role:'user',...(group?{speakers:[{text:t,speakerName:subject,speakerId:'12',time:100+seq}]}:{})});
+    const b={libraryId:'synthetic-routes',sessionId:sid,transport,messages:[message(0,text),message(2,q)]};
+    const d=trustDraft(group,{event:subject+'说雨后薄荷冒了两片新叶。',warm:subject+'的薄荷冒了新叶。',attitude:'隔着窗子仿佛也闻到了那点清凉。',keywords:{event:'薄荷新叶',attitude:'一丝清凉'}});
+    d.events[0].citations[0].quote=text;
+    d.events[0].incident='窗台薄荷';
+    const more=trustDraft(group,{attitude:'这让我想起了秋天。',keywords:{event:'喜欢苹果',attitude:'秋意'}}).events[0];
+    more.citations[0].seq=2;d.events.push(more);
+    validateDraft(b,d,{ownerLibrary:!group,newAdmission:true});
+    assert.equal(needsIndependentReview(b,d),false);
+    assert.doesNotThrow(()=>assertPreferenceConsistency(b,d));
+    more.memory.anchors.warm=subject+'不喜欢苹果。';
+    assert.ok(needsIndependentReview(b,d));
+    assert.throws(()=>assertPreferenceConsistency(b,d),/events\[1\].*anchors.warm.*preference/);
+    more.citations[0].quote='我喜欢苹果';
+    assert.throws(()=>assertPreferenceConsistency(b,d),/anchors.warm.*preference/);
+    b.messages[1]=message(2,'如果我喜欢苹果。');
+    assert.doesNotThrow(()=>assertPreferenceConsistency(b,d));
+  }
+});
+test('group reversal is bound to the specific selected member in an aggregate',()=>{
+  const q='我喜欢苹果。',b={transport:{kind:'qq-channel',group:true},messages:[{seq:0,role:'user',text:[q,q,q].join('\n'),speakers:['小明','小红','小明'].map((speakerName,i)=>({speakerId:String(12+i%2),speakerName,text:q}))}]};
+  const d=trustDraft(true,{warm:'小明不喜欢苹果。'});
+  assert.doesNotThrow(()=>assertPreferenceConsistency(b,d));
+  d.events[0].citations[0].quoteRef='u0.s2.0.0';
+  assert.throws(()=>assertPreferenceConsistency(b,d),/preference/);
+});
+
+test('card spectrum uses the actual phase, ordinary prose, quiet evidence and local clock',async()=>{
+ const {dailyStateStyle,dailyStateLine,recentMood,memoryHeaderAt}=await import('../tools/runtime/runtime-policy-view.mjs');
+ const title='## 你的波动光谱\n',structured=dailyStateStyle(title+'- **平素**：捧着茶看云。\n### 高涨\n想和你看看晚霞。\n低落：先安静一会儿。\n## 其他\n无关下节');
+ const now=Date.parse('2026-01-01T16:02:00Z');
+ assert.equal(memoryHeaderAt(now,'Asia/Shanghai').at(-1),'> 视图时刻：2026-01-02 00:02 (Asia/Shanghai)');
+ const line=(style,tone)=>dailyStateLine('card',{dailyState:{signal:{tone,at:now},timezone:'Asia/Shanghai'}},null,now,style);
+ assert.equal(line(structured,'bright'),'【此刻状态】想和你看看晚霞。');
+ assert.equal(line(structured,'steady'),'【此刻状态】捧着茶看云。');
+ assert.equal(line(structured,'quiet'),'【此刻状态】先安静一会儿。');
+ const plain=dailyStateStyle(title+'平时从容自在。看到画稿时会更有分享欲。事情绕进去时话会短些。\n## 其他\n无关下节','custom');
+ assert.match(line(plain,'steady'),/从容自在/);assert.match(line(plain,'bright'),/分享欲/);assert.match(line(plain,'quiet'),/话会短些/);
+ const prose=dailyStateStyle(title+'有空就去翻翻诗集。\n~~~\n藏在示例\n~~~\n## 其他\n无关下节','custom');
+ assert.match(line(prose,'quiet'),/诗集/);assert.doesNotMatch(line(prose,'quiet'),/无关|示例/);
+ assert.equal(dailyStateStyle('~~~md\n'+title+'示例未闭合'),null);
+ for(const arousal of ['弱','中','强']){
+  const e={entryId:'ev-synthetic',sourceSession:'one',arousal,direction:'淡',occurredAt:now};
+  assert.equal(recentMood([e],now).tone,'quiet');assert.equal(recentMood([e],now+4*3600000),null);
+  assert.equal(recentMood([e],now-1),null);
+ }
+});
+
+function configureBots(f,botMemberIds){
+  save(f.library,'_状态/runtime-config.json',{...f.c,qqChannel:{key,botMemberIds}});
+  return config(f.library);
+}
+test('bot-only group advances a verified cursor without a model, memory, remention or profile',async()=>{
+  const f=fixture(),before=fs.readFileSync(f.file),identity=configureBots(f,['12',13,'13']);
+  const d=discover(f.library);assert.deepEqual(d.issues,[]);assert.equal(d.jobs.length,1);
+  const efile=path.join(f.library,'_状态/运行时/jobs',d.jobs[0],'evidence.json'),frozen=fs.readFileSync(efile),b=JSON.parse(frozen);
+  assert.deepEqual(b.transport.botMemberIds,['12','13']);assert.equal(b.humanCount,0);
+  const checked=verifyBatch(b,identity);assert.equal(checked.humanCount,0);
+  const row={id:'old',sourceSession:b.sessionId,sourceRange:{fromSeq:b.fromSeq,throughSeq:b.throughSeq,prefixHash:b.prefixHash}};
+  const old=[row,{...row,id:'mixed',repeats:1},{...row,id:'other',sourceSession:foreign}];
+  assert.deepEqual(Object.keys(groupProjection(f.library,identity,old).contextPins),['old']);
+  assert.equal(groupProjection(f.library,f.c,old).contextPins,undefined);
+  assert.equal(checked.messages[0].role,'context');assert.match(checked.messages[0].text,/喜欢苹果/);
+  assert.equal(citationCatalog(checked).rows.length,0);assert.equal(Object.keys(b.transport.bindings).length,2);
+  const calls=[];const stop=async()=>{calls.push(1);throw Error('model not allowed for bots');};
+  const done=await drain(f.library,{author:'synthetic/test',generate:stop,review:stop,generatedDraftSchema:3});
+  assert.deepEqual(done,[b.id]);assert.deepEqual(calls,[]);assert.equal(status(f.library).pending.length,0);
+  assert.equal(fs.readFileSync(path.join(f.library,'库/②模糊/条目.jsonl'),'utf8'),'');
+  assert.deepEqual(discover(f.library).jobs,[]);assert.deepEqual(fs.readFileSync(f.file),before);assert.deepEqual(fs.readFileSync(efile),frozen);
+});
+test('mixed bot context retains speaker indices, suppresses bot quotes and rechecks old pending jobs',async()=>{
+  const f=fixture(),d=discover(f.library),efile=path.join(f.library,'_状态/运行时/jobs',d.jobs[0],'evidence.json'),old=fs.readFileSync(efile);
+  const b=JSON.parse(old),identity=configureBots(f,['12']),effective=verifyBatch(b,identity),m=effective.messages[0];
+  assert.equal(effective.humanCount,1);assert.equal(m.speakers.length,2);
+  assert.equal(m.speakers[0].contextOnly,true);assert.equal(m.time,m.speakers[1].time);
+  assert.doesNotMatch(m.text,/小明/);assert.match(m.speakers[0].text,/喜欢苹果/);
+  assert.deepEqual(literalQuoteSources(m,{group:true}).map(s=>s.speakerId),['13']);
+  const rows=citationCatalog(effective).rows;assert.equal(rows.length,1);assert.match(rows[0].quoteRef,/^u0\.s1\./);
+  assert.throws(()=>validateDraft(effective,trustDraft(true)),/literal human evidence/);
+  const human=verifyBatch(b,configureBots(f,['13']));validateDraft(human,trustDraft(true));
+  assert.equal(needsIndependentReview(human,trustDraft(true)),true);
+  configureBots(f,['12','13']);let calls=0;
+  assert.deepEqual(await drain(f.library,{author:'synthetic/test',generate:async()=>{calls++;return queuedNoOp();},review:async()=>{calls++;throw Error('unexpected bot review');}}),[b.id]);
+  assert.equal(calls,0);assert.deepEqual(fs.readFileSync(efile),old);
+});
+test('group bot policy is scoped, rejects malformed ids, cannot change between model and commit',async()=>{
+  const f=fixture();
+  assert.throws(()=>classifySession(f.header,configureBots(f,['12','misconfigured'])),/botMemberIds/);
+  configureBots(f,['13']);const d=discover(f.library);
+  const result=await drain(f.library,{author:'synthetic/test',generate:async()=>trustDraft(true),review:async()=>{
+    configureBots(f,['12','13']);return {accept:true,reason:'synthetic policy race'};
+  }});
+  assert.deepEqual(result,[]);assert.equal(d.jobs.length,1);assert.equal(status(f.library).pending.length,1);
+  assert.match(status(f.library).pending[0].error,/bot policy changed/);
+  assert.equal(fs.readFileSync(path.join(f.library,'库/②模糊/条目.jsonl'),'utf8'),'');
+});
+
+test('dated group cards are verified per citation and rendered without mutating authored time or quotes',async()=>{
+  const {eventTimeIssues}=await import('../tools/runtime/source-provenance.mjs');
+  const {generationRepairGuide}=await import('../tools/runtime/maintenance-output.mjs');
+  const {projectGroupWording,displayDatedCards}=await import('../tools/runtime/qq-channel.mjs');
+  const f=fixture(),b=JSON.parse(fs.readFileSync(path.join(f.library,'_状态/运行时/jobs',discover(f.library).jobs[0],'evidence.json')));
+  const name='从今天起学画画',m=b.messages[0];m.speakers[0].speakerName=name;m.text=m.text.replace('小明',name);
+  const d=trustDraft(true,{event:'群友'+name+'说喜欢苹果。',warm:name+'喜欢苹果。',keywords:{event:'苹果',attitude:'开心'}});
+  const event=d.events[0],before=json(d);
+  validateDraft(b,d,{newAdmission:true,ownerLibrary:false});
+  assert.deepEqual(eventTimeIssues(b,event,'memory'),[]);assert.deepEqual(generationRepairGuide(d,b).filter(x=>x.code==='TIMELESS_MEMORY_REQUIRED'),[]);
+  assert.equal(json(d),before);
+  const item=projectGroupWording({text:event.memory.text},{12:name});
+  assert.match(item.text,/群友「从今天起学画画」说/);assert.equal(json(d),before);
+  assert.equal(displayDatedCards('小红和'+name+'说话。'+name+'也在。',[name]),'小红和「'+name+'」说话。「'+name+'」也在。');
+  assert.equal(displayDatedCards('群友「'+name+'」说话。',[name]),'群友「'+name+'」说话。');
+  const check=(s,ctx=b,citations=event.citations)=>eventTimeIssues(ctx,{memory:{text:s},citations},'memory');
+  for(const s of ['群友'+name+'今天吃苹果。','群友从今天起说。','今天说喜欢苹果。','群友'+name+'说昨晚下雨。']){
+    assert.equal(check(s).length,1);
+  }
+  assert.equal(check('群友'+name+'说。',b,[{seq:0,quote:'我不喜欢苹果。'}]).length,1);
+  assert.equal(check('群友'+name+'说。',{...b,transport:{kind:'qq-owner-private'}}).length,1);
+  assert.equal(check('群友'+name+'说。',b,[{seq:0,quote:'苹果。'}]).length,1);
+  m.speakers[0].contextOnly=true;assert.equal(check('群友'+name+'说。').length,1);
+  assert.equal(displayDatedCards('群友今天说话。',['今天']),'群友今天说话。');
+  assert.equal(displayDatedCards('群友明天再聊说。',['明天再聊']),'群友「明天再聊」说。');
 });

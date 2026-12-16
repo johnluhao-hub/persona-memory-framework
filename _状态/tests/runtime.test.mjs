@@ -81,7 +81,7 @@ test('B5 uses reviewed owner evidence, survives rebuilding, and retires after in
   const root=fixture();initialize(root,cfg(root));
   const ledger='库/②模糊/条目.jsonl',markdown='库/②模糊/②模糊.md',registry='_状态/运行时/reflections.json';
   const key='plain-tea',trait='你平时喜欢喝清茶。',manual='你散步时喜欢绕到河边。';
-  const about=text=>({id:'about-him-001',text,block:'about-you'});
+  const about=text=>({id:'about-him-fixture-walk',text,block:'about-you'});
   const manualRow=JSON.stringify(about(manual))+'\n';
   commit(root,{key:'fixture-manual',changes:{[ledger]:manualRow}});
   const notes=()=>readJson(path.join(root,registry)).aboutYou[key];
@@ -118,7 +118,7 @@ test('B5 uses reviewed owner evidence, survives rebuilding, and retires after in
   await submit(433,'早饭','support','又说起那顿早饭喝的清茶了。','candidate');
   await submit(434,'露营','support','我露营照例带了最喜欢的清茶。','active');
   assert.equal(independent(notes().support),3);
-  const duplicate={...about(trait),id:'about-him-002'};
+  const duplicate={...about(trait),id:'about-him-fixture-tea'};
   commit(root,{key:'synthetic-view-rebuild',changes:{[ledger]:manualRow+JSON.stringify(duplicate)+'\n'}});
   assert.deepEqual(show().view.about,[manual,trait]);
   commit(root,{key:'synthetic-dedup-check',changes:{[ledger]:manualRow}});
@@ -806,12 +806,16 @@ test('published relative wording follows the reader clock from the snapshot anch
   await drain(root,{author,generate,review:allow});
   const bundle=published(root),frozen=bundle.files['库/②模糊/②模糊.md'];
   assert.ok(bundle.view);assert.match(frozen,/今天，一起检查/);
+  const disk=fs.readFileSync(path.join(root,'库/②模糊/②模糊.md'),'utf8');
+  const header=/^> 视图时刻：\d{4}-\d\d-\d\d \d\d:\d\d \([^)]+\)\n/m;
+  assert.match(disk,header);assert.doesNotMatch(frozen,/视图时刻/);
+  assert.equal(disk.replace(header,''),frozen);
   const later=published(root,{now:Date.now()+10*86400000});
   assert.match(later.files['库/②模糊/②模糊.md'],/前阵子，一起检查/);
   assert.equal(later.commitId,bundle.commitId);                 // 同一个版本，不换快照
   assert.equal(later.view.at,bundle.view.at);                   // 绝对锚没被重写
   assert.equal(later.files['库/②模糊/②模糊.md'].replace('前阵子','今天'),frozen);
-  assert.equal(fs.readFileSync(path.join(root,'库/②模糊/②模糊.md'),'utf8'),frozen); // 冻结文件没被刷
+  assert.equal(fs.readFileSync(path.join(root,'库/②模糊/②模糊.md'),'utf8'),disk); // 冻结文件和时间头都没被刷
 });
 
 test('oversized backlog is partitioned at completed turns and continues without a gap',async()=>{
@@ -1360,4 +1364,73 @@ test('new admission rejects unquoted relative times throughout views and leaves 
   }
   assert.deepEqual(timelessMemoryIssues({text:'我记得那句“后天见”，这几天又提起。'})[0].terms,['这几天']);
   assert.equal(memoryTimeText('那时约后天再谈。',now,now),'今天，那时约后天再谈。');
+});
+
+test('a persistent private QQ thread accrues only distinct dated evidence, including reversals',()=>{
+  const start=Date.parse('2026-01-01T12:00:00+08:00'),h=3600000;
+  function feed(offsets,{privateQQ=true,approximate=false,polarity='support',prior=initialReflections(),labels=[]}={}){
+    let r=prior;
+    for(const [n,t] of offsets.entries()){
+      const incident=labels[n]??'meal-'+t,quote=polarity==='support'?'我一向喜欢清茶。':'我不再喝清茶了。',citations=[{seq:1,quote}];
+      const batch={libraryId:'synthetic-owner',sessionId:'one-long-chat',id:'batch-'+t,messages:[{seq:1,role:'user',time:start+t,text:quote,transportTimeApproximate:approximate}],...(privateQQ?{transport:{kind:'qq-owner-private'}}:{})};
+      const d={...noOp(),schema:3,patterns:[{key:'check-workflow',scope:'选择饮料',rule:'他提到清茶时，记得口味。',polarity,incident,citations}],aboutYou:[{key:'likes-tea',trait:'喜欢喝清茶。',polarity,incident,citations}]};
+      validateDraft(batch,d,{ownerLibrary:true,reflections:r});
+      r=reflect(batch,d,r,{now:start+1000*h+n});
+    }
+    const p=r.aboutYou['likes-tea'],rule=r.patterns['check-workflow'];
+    assert.equal(independent(p[polarity]),independent(rule[polarity]));
+    assert.ok(p[polarity].every(e=>Number.isFinite(Date.parse(e.evidenceAt))));
+    assert.ok(rule[polarity].every(e=>Number.isFinite(Date.parse(e.evidenceAt))));
+    return {r,p,rule,count:independent(p[polarity])};
+  }
+  assert.equal(feed([-12*h,11*h]).count,1,'same Shanghai day, 23 hours apart');
+  assert.equal(feed([11*h,12*h]).count,1,'crossed midnight by one hour');
+  assert.equal(feed([11*h,23*h-1]).count,1,'one millisecond short');
+  assert.equal(feed([11*h,23*h]).count,2,'exact boundary');
+  assert.equal(feed([11*h,12*h,23*h]).count,2,'a short repeat does not reset the interval');
+  assert.equal(feed([0,12*h,36*h],{approximate:true}).count,1);
+  assert.equal(feed([0,12*h,36*h],{privateQQ:false}).count,1);
+  assert.equal(feed([0,12*h,36*h],{labels:['same','same','same']}).count,1);
+  // Another session reported the first incident. An augmenting path must
+  // not count the two same-day alternatives or a gap under twelve hours.
+  for(const offsets of [[10*h,14*h,31*h],[0,11*h,13*h]]){
+    const history=feed(offsets).p.support;
+    const cross=[...history,{...history[0],sessionId:'another'}];
+    assert.equal(independent(cross),2);
+    assert.equal(independent(cross.reverse()),2);
+  }
+  const {r,p,rule,count}=feed([36*h,0,12*h]);
+  assert.equal(count,3);assert.equal(p.status,'active');assert.equal(rule.status,'trial');
+  assert.equal(Date.parse(p.support[0].evidenceAt),start+36*h);
+  const before=json(r),one=feed([60*h,61*h],{prior:r,polarity:'counter'});
+  assert.equal(one.count,1);assert.equal(one.p.status,'active');assert.equal(one.rule.status,'suspended');
+  assert.equal(feed([84*h],{prior:one.r,polarity:'counter'}).p.status,'retired');
+  assert.equal(json(r),before);
+  const legacy=p.support.map(({evidenceAt,...row})=>row);
+  assert.equal(independent(legacy),1);
+  assert.equal(independent([...legacy,...p.support]),1,'undated copies of the same incidents add no proof');
+});
+
+test('undated support stays usable but cannot invent an additional private day',()=>{
+ const d={...noOp(),schema:3,aboutYou:[{key:'plain-tea',trait:'爱喝清茶。',polarity:'support',incident:'一',citations:[{seq:1,quote:'爱喝清茶'}]}]};
+ let r=initialReflections();
+ for(const [n,incident] of ['一','二','三'].entries()){
+   const batch={id:'b'+n,libraryId:'synthetic',sessionId:'same',transport:{kind:'qq-owner-private'},messages:[{role:'user',seq:1,text:'我爱喝清茶。'}]};
+   d.aboutYou[0].incident=incident;
+   r=reflect(batch,validateDraft(batch,d,{ownerLibrary:true,reflections:r}),r,{now:Date.now()+n*86400000});
+ }
+ const p=r.aboutYou['plain-tea'];
+ assert.equal(p.status,'candidate');assert.equal(independent(p.support),1);
+ assert.deepEqual(p.support.map(e=>e.evidenceAt),[null,null,null]);
+});
+
+test('a cross-session retelling cannot consume the only eligible place for another incident',()=>{
+  const base=Date.parse('2026-01-01T00:00:00+08:00');
+  for(const sample of [
+    [[1,'a',20],[1,'b',55],[0,'b',66],[0,'c',72]],
+    [[0,'a',12],[1,'a',21],[0,'b',28],[1,'c',32],[1,'b',57]]
+  ]){
+    const rows=sample.map(([s,groupId,h])=>({sessionId:'s'+s,groupId,transportKind:'qq-owner-private',evidenceAt:new Date(base+h*3600000).toISOString()}));
+    assert.equal(independent(rows),3);assert.equal(independent(rows.reverse()),3);
+  }
 });

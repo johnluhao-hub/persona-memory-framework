@@ -112,15 +112,16 @@ test('same generation, same clock, same seed reproduces the same selection', () 
 // ───────────────────────────────────────────────────────────────────────────
 
 test('the character budget drops whole entries and never truncates one', () => {
-  const long = Array.from({ length: 9 }, (_, i) => mem('L' + i, '字'.repeat(500), 1));
+  const long = Array.from({ length: 9 }, (_, i) => mem('L' + i, '字'.repeat(100), 1));
   const sel = selectBudgeted({ entries: long, about: [], k: 9, now: NOW, rng: () => 0.5 });
 
   assert.equal(sel.diagnostics.mode, 'budgeted');
-  assert.equal(sel.picked.length, 8, '4000 / 500 = 8 条整条');
+  assert.equal(CHAR_BUDGET.total,800);
+  assert.equal(sel.picked.length, 8, '800 / 100 = 8 条整条');
   assert.equal(sel.diagnostics.omittedByBudget, 1);
   assert.equal(sel.diagnostics.omittedIds.length, 1);
-  assert.deepEqual(sel.diagnostics.chars, { events: 4000, about: 0, total: 4000 });
-  for (const p of sel.picked) assert.equal(p.entry.text.length, 500, '正文必须原样保留');
+  assert.deepEqual(sel.diagnostics.chars, { events: 800, about: 0, total: 800 });
+  for (const p of sel.picked) assert.equal(p.entry.text.length, 100, '正文必须原样保留');
   assert.match(sel.diagnostics.countedAs, /Unicode 码点/);
 });
 
@@ -505,4 +506,18 @@ test('same activity takes two places across fresh and mixed draws; full fallback
   assert.equal(selectMemories(game,4,NOW,{rng:makeRng(4)}).length,4);
   const second=mem('other-game','《月影》对局出现独立转折',30,{sourceSession:'game-session'});
   assert.ok(selectMemories([...game,second],3,NOW,{rng:makeRng(1)}).some(s=>s.entry.id==='other-game'));
+});
+
+test('short same-session continuations share one seat for six hours without collapsing other sessions',()=>{
+  const entry=(id,event,hours,s='group-a')=>mem(id,event,hours,{sourceSession:s,anchors:{keywords:{event}}});
+  const a=entry('a','牛腩饭配白饭',1),b=entry('b','群聊报番茄牛腩饭',7);
+  const count=(rows,topic='')=>selectMemories(rows,5,NOW,{rng:makeRng(11),topic}).length;
+  for(const topic of ['','牛腩饭']){
+    assert.equal(count([a,b],topic),1);
+    assert.equal(count([a,{...b,sourceSession:'group-b'}],topic),2);
+    assert.equal(count([a,{...b,occurredAt:iso(NOW-7*HOUR-1)}],topic),2);
+    assert.equal(count([entry('c','刷锅接龙',3),entry('d','刷锅记账',2)],topic),1);
+    assert.equal(count([entry('e','群友分享西瓜',3),entry('f','群友分享电脑',2)],topic),2);
+    assert.equal(count([a,b,entry('x','露营打牌',7),entry('y','公园赏花',8)],topic),3);
+  }
 });

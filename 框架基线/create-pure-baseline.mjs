@@ -155,6 +155,7 @@ const TOOLS = [
   '平台适配/DSH/检查沙箱权限.mjs',
   '平台适配/DSH/修复沙箱目录权限.ps1',
   '平台适配/通用/session-start.mjs',
+  '平台适配/通用/sync-runtime.mjs',
   '平台适配/通用/install.mjs',
   '平台适配/通用/check-environment.mjs',
   '平台适配/通用/接入说明.md',

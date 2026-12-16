@@ -1,12 +1,12 @@
 import {assertGroupNarratives,projectGroupWording} from './qq-channel.mjs';
 import {assertBehaviorAssessment,canPromote,memoryAdmissionIssue} from './maintenance-contract.mjs';
 import {validateSupplement} from './qq-evidence-repair.mjs';
-import {eventIdentity,groupQuoteLines,literalQuoteSources} from './source-provenance.mjs';
+import {eventIdentity,groupQuoteLines,literalQuoteSources,eventTimeIssues} from './source-provenance.mjs';
 import {hash,json} from './storage.mjs';
 import {applyUpdate,validateRelation,defaultRelation} from '../relation.mjs';
-import {selectBudgeted,makeSeededRng,localIso,toMs,eventWords,CHAR_BUDGET,MENTION_CAP} from '../memory-select.mjs';
+import {selectBudgeted,makeSeededRng,localIso,toMs,eventWords,isEventWord,CHAR_BUDGET,MENTION_CAP} from '../memory-select.mjs';
 import {isAboutYou} from '../render-2.mjs';
-import {timelessMemoryIssues} from '../time-word.mjs';
+
 import {buildView,buildShards,renderView} from './view.mjs';
 import {recentMood} from './runtime-policy-view.mjs';
 import {validateAnchorDecision,admitAnchors,ANCHOR_DRAFT_SCHEMA} from './fuzzy-anchors.mjs';
@@ -61,6 +61,7 @@ export function validateDraft(batch,d,{newAdmission=false,ownerLibrary=true,refl
     if(seen.has(id)||repeated)throw Error('duplicate event at events['+i+']: '+(repeated?'already cited member line '+repeated:'same set of human seqs')+'; merge the same utterance or use genuinely different member lines for separate topics. For ambiguous excerpts quote enough original words to locate the actual line.');
     seen.add(id);for(const line of physicalLines)usedLines.add(line);
     if(e.memory!==null){
+      if(newAdmission&&batch.transport?.group===true)evidenceClock(batch,e.citations);
       const m=e.memory;keys(m,['type','arousal','direction','text','evidence','attitude','topics','anchors','anchorHold'],'events['+i+'].memory');
       for(const [key,allowed] of Object.entries({type:['ren','shi','tai'],arousal:['弱','中','强'],direction:['亮','中','淡']}))if(!allowed.includes(m[key]))throw Error('invalid memory category at events['+i+'].memory.'+key+': received '+JSON.stringify(m[key])+'; allowed '+JSON.stringify(allowed)+'; correct this field from the actual evidence, never guess an alias or rewrite old memory');
       // 同一 incident 的新态度是独立版本，不是新事件；这个标记只声明「这次是不是新态度」，
@@ -74,7 +75,7 @@ export function validateDraft(batch,d,{newAdmission=false,ownerLibrary=true,refl
       if(newAdmission&&m.anchors?.schema!==2)throw Error('events['+i+'].memory needs anchors.schema:2 for a new short memory; summarize the recognizable event and the persona’s impression, keeping subject, conditions and negation. Exact detail stays in the source.');
       validateAnchorDecision(m,{required:[2,3].includes(d.schema),keywordRequired:d.schema===ANCHOR_DRAFT_SCHEMA,path:'events['+i+'].memory'});
       const detail=memoryAdmissionIssue(m.text);if(detail)throw Error('events['+i+'].memory.text: low-resolution admission rejected '+detail+'; preserve the recognizable event and the persona’s own impression, leave implementation details in source/③; do not invent feelings or delete a real experience to bypass review');
-      const timeIssues=timelessMemoryIssues(m,'events['+i+'].memory');
+      const timeIssues=eventTimeIssues(batch,e,'events['+i+'].memory');
       if(timeIssues.length)throw Error('memory must use timeless event expression at '+timeIssues[0].path+': contains '+JSON.stringify(timeIssues[0].terms[0])+'; authoringFields='+JSON.stringify(timeIssues)+'; use date-independent wording outside quotations. Preserve the actual event, speaker and verbatim citations.');
       if(/<!--|-->|^about-him-/.test(m.text))throw Error('invalid markup at events['+i+'].memory.text');
       keys(m.evidence,['hasOutcome','confirmed','corrected'],'events['+i+'].memory.evidence');
@@ -129,7 +130,7 @@ function eventId(batch,event,previous){
   return id!==legacyId&&prior?.citations&&eventIdentity(batch,prior.citations).id===id?legacyId:id;
 }
 // Incident labels merge repeated recounts. Sessions are an additional conservative
-// independence bound: multiple reminders/subtasks in one session never make 3 supports.
+// independence bound, except for distinct, dated QQ owner conversations below.
 const groupId=(b,e)=>hash(e.incident.trim().toLowerCase());
 const msOf=v=>{try{return toMs(v)??-Infinity;}catch{return -Infinity;}};
 function observationReason(batch,reflections,o){
@@ -177,6 +178,47 @@ export function validateHistoryReferences(draft,entries){
   for(const [i,e] of draft.events.entries())if(e.memory?.attitude&& !groups.has(hash(e.incident.trim().toLowerCase())))throw Error('events['+i+'].incident: memory.attitude='+e.memory.attitude+' claims an existing memory but this exact incident label is not in the full ledger; reuse the verified original incident string without paraphrasing when restating the same experience. For a genuinely new experience omit attitude. Do not drop a real attitude change to pass.');
   return draft;
 }
+
+// Bind only the incident histories this decision can change. Unrelated picks,
+// ranking counters and unrelated commits do not invalidate a completed review.
+export function reviewHistoryKey(draft,entries){
+  const wanted=new Set();let duplicate=false;
+  for(const e of draft.events)if(e.memory){
+    const key=groupId(null,e);
+    if(wanted.has(key))duplicate=true;
+    wanted.add(key);
+  }
+  if(!wanted.size)return undefined;
+  const rows=entries.filter(e=>wanted.has(e.incidentId)).map(e=>
+    [e.incidentId,e.id,e.attitudeVersion,e.direction,e.occurredAt,e.lastEvidenceAt,e.text]);
+  return rows.length||duplicate?hash(json([duplicate,rows])):undefined;
+}
+
+// An outer QQ packet starts at its first member. A cited statement has its
+// own clock. Never resolve repeated words by arbitrarily taking one speaker.
+function memberTime(message,ref){
+  const index=/^\.s(\d+)$/u.exec(ref??'')?.[1];
+  return index===undefined?undefined:message.speakers?.[Number(index)]?.time;
+}
+function evidenceClock(batch,citations,{allowUndated=false}={}){
+  const group=batch.transport?.group===true;
+  const times=citations.map(c=>{
+    const m=batch.messages.find(x=>x.seq===c.seq&&x.role==='user');
+    if(!group)return m.time;
+    const members=new Set(groupQuoteLines(batch,c).map(r=>r.speakerRef));
+    if(members.size!==1)throw Error('ambiguous group evidence time: use an exact unique member quote or quoteRef');
+    const time=memberTime(m,[...members][0].slice(('u'+c.seq).length));
+    // An old packet may predate per-member timestamps. Only a single
+    // speaker row can safely inherit its envelope clock.
+    return time??(m.speakers?.length===1?m.time:undefined);
+  });
+  if(!times.length||!times.every(Number.isFinite)){
+    if(allowUndated)return null;
+    throw Error('evidence time missing');
+  }
+  // Use the latest cited observation, independent of citation array order.
+  return Math.max(...times);
+}
 function latestVersion(rows){return rows.reduce((a,b)=>((a.attitudeVersion??1)>=(b.attitudeVersion??1)?a:b));}
 // A real restatement advances mention metadata at the evidence's own time. Replaying
 // an older range (same evidence, earlier clock) must not move anything: the entry
@@ -191,13 +233,21 @@ function mention(entry,{time,at,batchId}){
   entry.mentionBatches=[...(entry.mentionBatches??[]),batchId];
   return true;
 }
+// A lone two-character cue needs an explicit look-back, an informative
+// noun in the event title and one eligible referent. Do not promote generic
+// recall words or an arbitrary substring of an unrelated long label.
+const recallNoise=/^(?:记得|上次|上回|之前|那场|那天|那回|刚才|前天|周末|安排|价格|味道|时间|地方|情况|最近|怎么|什么|还有|知道|那个|关于|那家|那件|以前|当时|上周|东西|这件|事情|感觉|一下|喜欢|说起|过去|朋友|一起|一下子|有个|一点|真的|好像|开始|最后|结果|故事)$/u;
+function shortRecall(text){
+  const m=/(?:还记得|记不记得|上次|上回|之前那|那回|刚才那)\s*(?:上次|那次|之前)?\s*(?:那[个家顿场次件局]|的|个)?\s*([\p{Script=Han}]{2})(?:吗|呢|呀|啊|吧|嘛|来着)?\s*$/u.exec(text);
+  return m&&isEventWord(m[1])&&!recallNoise.test(m[1])?m[1]:null;
+}
 // Return evidence-bound matches without mutating the ledger (also used by offline replay).
 export function lexicalMentions(snapshot,batch,exclude=new Set()) {
   const hour=3600000, published=new Set(snapshot.publishedIds??[]);
   const messages=batch.messages.filter(m=>m.role==='user'&&Number.isFinite(m.time)).flatMap(m=>
     literalQuoteSources(m,{group:batch.transport?.group===true}).flatMap(source=>
       source.text.split(/[。！？!?\n]/u).filter(Boolean).map(text=>({
-        seq:m.seq,time:m.time,words:eventWords(text),recalls:/还记得|记一晚|上次|刚才那|之前那|那个|那(?:个|次|场|局)?\s*[\da-z]/i.test(text)
+        seq:m.seq,time:memberTime(m,source.speakerRefPart)??m.time,words:eventWords(text),short:shortRecall(text),explicit:/还记得|记不记得|记一晚|上次|上回|那回|刚才那|之前那|那次|那场|那局/.test(text),recalls:/还记得|记不记得|记一晚|上次|上回|那回|刚才那|之前那|那个|那(?:个|次|场|局)?\s*[\da-z]/i.test(text)
       }))));
   if(!messages.length)return [];
   const latest=new Map();
@@ -218,8 +268,8 @@ export function lexicalMentions(snapshot,batch,exclude=new Set()) {
     if(!eligible.length)continue;
     const label=entry.incident??snapshot.incidentLabels?.[key]??snapshot.reflections?.events?.[entry.id]?.incident??'';
     const title=entry.anchors?.keywords?.event??'';
-    const core=eventWords(title+' '+label), topic=eventWords((entry.topics??[]).join(' '));
-    if(!core.size&&!topic.size)continue;
+    const heading=title.trim()||label,core=eventWords(heading),topic=eventWords((entry.topics??[]).join(' '));
+    if(!core.size&&!topic.size&&!heading)continue;
     // A distinctive mixed identifier in the factual anchor can identify a recalled
     // episode even when its short keyword title omits the number (e.g. 十K / 10k).
     const codes=[...eventWords(entry.anchors?.event)].filter(w=>/[a-z]/.test(w)&&/\d/.test(w));
@@ -231,14 +281,18 @@ export function lexicalMentions(snapshot,batch,exclude=new Set()) {
       const direct=matched.length>=2 && matched.length/core.size>=0.60;
       const topical=topicHits.length>=2 && topicHits.length/topic.size>=0.80 && (matched.length>0 || (!core.size&&m.recalls));
       const names=core.size?matched:topicHits;
-      const named=m.recalls && names.some(w=>w.length>=3) && names.length/(core.size||topic.size)>=0.5;
+      const specific=names.filter(w=>w.length>=2&&(w.length>=3||m.explicit)&&!recallNoise.test(w));
+      const compact=m.short&&heading.includes(m.short)?m.short:null;
+      const named=m.recalls&&((specific.length>0&&names.length/(core.size||topic.size)>=0.5)||compact);
+      const single=named&&!direct&&!topical&&!recalledCode&&specific.length<=1?(compact??specific[0]):null;
       if(!direct&&!topical&&!named&&!recalledCode)continue;
       const score=(recalledCode?8:0)+matched.length*2+topicHits.length+matched.length/Math.max(core.size,1);
-      if(!best||score>best.score)best={key,entryId:entry.id,seq:m.seq,time:m.time,score};
+      if(!best||score>best.score)best={key,entryId:entry.id,seq:m.seq,time:m.time,score,...(single?{single}:{})};
     }
     if(best)hits.push(best);
   }
-  return hits.sort((a,b)=>b.score-a.score||a.seq-b.seq||String(a.entryId).localeCompare(String(b.entryId))).slice(0,3);
+  return hits.filter(h=>!h.single||!hits.some(o=>o!==h&&o.seq===h.seq&&o.single===h.single))
+    .map(({single,...hit})=>hit).sort((a,b)=>b.score-a.score||a.seq-b.seq||String(a.entryId).localeCompare(String(b.entryId))).slice(0,3);
 }
 
 export const initialReflections=()=>({schema:1,events:{},patterns:{},aboutYou:{}});
@@ -249,7 +303,7 @@ export function reflect(batch,draft,previous=initialReflections(),{now=Date.now(
     let rule=r.patterns[p.key];
     if(!rule)rule=r.patterns[p.key]={key:p.key,version:1,scope:p.scope,rule:p.rule,status:'candidate',support:[],counter:[],observations:[],createdBatch:batch.id};
     if(rule.rule!==p.rule||rule.scope!==p.scope)throw Error('pattern text revision requires a new version/key');
-    const e={sessionId:batch.sessionId,groupId:groupId(batch,p),batchId:batch.id,citations:p.citations};
+    const e=supportEvidence(batch,p);
     const arr=p.polarity==='support'?rule.support:rule.counter;
     if(!arr.some(x=>x.groupId===e.groupId&&x.sessionId===e.sessionId))arr.push(e);
     if(p.polarity==='counter'&&['trial','active'].includes(rule.status)){rule.status='suspended';rule.suspendedBy=batch.id;}
@@ -270,7 +324,7 @@ export function reflect(batch,draft,previous=initialReflections(),{now=Date.now(
     if(!Object.hasOwn(r.aboutYou,p.key))r.aboutYou[p.key]={trait:p.trait.trim(),status:'candidate',support:[],counter:[]};
     const evidence=r.aboutYou[p.key][p.polarity],group=groupId(batch,p);
     if(!evidence.some(e=>e.batchId===batch.id&&e.groupId===group&&json(e.citations)===json(p.citations))){
-      evidence.push({sessionId:batch.sessionId,batchId:batch.id,groupId:group,incident:p.incident,trait:p.trait,citations:p.citations});
+      evidence.push({...supportEvidence(batch,p),incident:p.incident,trait:p.trait});
     }
   }
   for(const key of new Set(profiles.map(p=>p.key))){
@@ -280,12 +334,118 @@ export function reflect(batch,draft,previous=initialReflections(),{now=Date.now(
   }
   return r;
 }
-export function independent(rows){
-  const edges=new Map(),matched=new Map();
-  for(const r of rows){if(!edges.has(r.sessionId))edges.set(r.sessionId,new Set());edges.get(r.sessionId).add(r.groupId);}
-  function match(session,seen){for(const group of edges.get(session)){if(seen.has(group))continue;seen.add(group);if(!matched.has(group)||match(matched.get(group),seen)){matched.set(group,session);return true;}}return false;}
-  let count=0;for(const session of edges.keys())if(match(session,new Set()))count++;return count;
+// A dated owner-private quote can open another source within the same QQ
+// session. The transport is host evidence, never a field supplied by a draft.
+// Undated legacy rows and approximate delivery times share the base source.
+function supportEvidence(batch,item){
+  const at=evidenceClock(batch,item.citations,{allowUndated:true});
+  const precisePrivate=at!==null&&batch.transport?.kind==='qq-owner-private'&&!batch.transport.group&&
+    item.citations.every(c=>{
+      const m=batch.messages.find(x=>x.seq===c.seq&&x.role==='user');
+      return m&&m.transportTimeApproximate!==true&&m.timeBasis!=='dsh-delivery';
+    });
+  return {sessionId:batch.sessionId,groupId:groupId(batch,item),batchId:batch.id,
+    evidenceAt:at===null?null:localIso(at),...(precisePrivate?{transportKind:'qq-owner-private'}:{}),citations:item.citations};
 }
+const calendarDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
+const separated=(a,b)=>a.day!==b.day&&b.time-a.time>=12*3600000;
+export function independent(rows){
+  const sessions=new Map();
+  for(const r of rows){
+    const time=r.transportKind==='qq-owner-private'?msOf(r.evidenceAt):-Infinity;
+    if(!sessions.has(r.sessionId))sessions.set(r.sessionId,new Map());
+    const incidents=sessions.get(r.sessionId);
+    // A later retelling of the same incident cannot create an extra day.
+    if(!incidents.has(r.groupId)||time<incidents.get(r.groupId))incidents.set(r.groupId,time);
+  }
+  const calendars=[];
+  for(const incidents of sessions.values()){
+    const ordered=[...incidents].sort((a,b)=>a[1]-b[1]);
+    const windows=[];let anchor=null;
+    for(const [group,time] of ordered){
+      const row={group,time,day:Number.isFinite(time)?calendarDay.format(time):null};
+      if(!windows.length||(anchor&&separated(anchor,row))){
+        windows.push([]);anchor=null;
+      }
+      windows.at(-1).push(row);
+      if(!anchor&&row.day)anchor=row; // undated history shares only the first source
+    }
+    calendars.push(windows);
+  }
+  // Split at gaps that cannot conflict under any choice. Only a shared
+  // incident can connect two such segments, including across sessions.
+  const links=new Map(),parts=new Set();
+  for(const windows of calendars){
+    let segment=null;
+    for(const window of windows){
+      if(!segment||separated(segment.at(-1).at(-1),window[0])){
+        segment=[];parts.add(segment);
+      }
+      segment.push(window);
+      for(const {group} of window){
+        if(!links.has(group))links.set(group,[]);
+        links.get(group).push(segment);
+      }
+    }
+  }
+  let count=0;
+  for(const start of parts){
+    const component=[start];parts.delete(start);
+    for(const segment of component)for(const window of segment)for(const {group} of window){
+      for(const other of links.get(group)??[])if(parts.delete(other))component.push(other);
+      links.delete(group);
+    }
+    // With no competing session, the earliest record of each window
+    // already yields the maximum number of independent incidents.
+    count+=component.length===1?start.length:matchSources(component);
+  }
+  return count;
+}
+function matchSources(calendars){
+
+  // A window is mutually exclusive: same day or less than 12 hours from
+  // its first record. A maximum matching is an upper bound, because an
+  // alternate incident in one window may be too close to the next one.
+  let best=0,upper=null;
+  const pending=[new Set()];
+  while(pending.length){
+    const blocked=pending.pop(),matched=new Map();
+    function match(window,seen){
+      for(const row of window){
+        if(blocked.has(row)||seen.has(row.group))continue;
+        seen.add(row.group);
+        const prior=matched.get(row.group);
+        if(!prior||match(prior.window,seen)){matched.set(row.group,{window,row});return true;}
+      }
+      return false;
+    }
+    for(const windows of calendars)for(const window of windows)match(window,new Set());
+    upper??=matched.size;
+    if(matched.size<=best)continue;
+    const picked=new Map([...matched.values()].map(({window,row})=>[window,row]));
+    let conflict=null,valid=0;
+    for(const windows of calendars){
+      let previous=null;
+      for(const window of windows){
+        const row=picked.get(window);if(!row)continue;
+        if(previous?.row.day&&!separated(previous.row,row)){
+          conflict??={previous,window,row};continue;
+        }
+        previous={window,row};valid++;
+      }
+    }
+    best=Math.max(best,valid);
+    if(best===upper)return best;
+    if(!conflict)continue;
+    // Every valid solution must omit one of these two incompatible sets.
+    // Explore the alternative only when the original matching violates time.
+    const {previous,window,row}=conflict;
+    pending.push(new Set([...blocked,...window.filter(r=>r.time<=row.time)]),
+      new Set([...blocked,...previous.window.filter(r=>r.time>=previous.row.time)]));
+  }
+  return best;
+}
+
 export function adaptation(original,reflections){
   const begin='<!-- runtime-adapt:begin -->',end='<!-- runtime-adapt:end -->';
   const rules=Object.values(reflections.patterns).filter(p=>['trial','active'].includes(p.status));
@@ -320,12 +480,12 @@ export function residentCandidates(decorated){
   }
   return [...latest.values()];
 }
-export function composeView({entries,now,seed,countPicks=false,diagnostics=null,granularity=null,libraryId,traits=[],ownerLibrary=false,groupNames=null}){
-  const decorated=decorateEntries(entries,granularity,now,libraryId).map(e=>projectGroupWording(e,groupNames));
+export function composeView({entries,now,seed,countPicks=false,diagnostics=null,granularity=null,libraryId,traits=[],ownerLibrary=false,groupNames=null,contextPins=null}){
+  const decorated=decorateEntries(entries,granularity,now,libraryId).map(e=>contextPins?.[e?.id]?null:projectGroupWording(e,groupNames));
   const manual=decorated.filter(e=>e&&isAboutYou(e)).map(e=>e.text);
   const about=[...new Set([...manual,...traits].map(t=>t.trim()))].map(text=>({text}));
   const pool=residentCandidates(decorated);
-  const selection=selectBudgeted({entries:pool,about,k:CHAR_BUDGET.events,now,rng:makeSeededRng(seed).rng});
+  const selection=selectBudgeted({entries:pool,about,k:CHAR_BUDGET.events,budgetChars:CHAR_BUDGET.total,now,rng:makeSeededRng(seed).rng});
   const picked=selection.picked;
   if(countPicks){
     const iso=localIso(now);
@@ -360,7 +520,7 @@ export function reduce(snapshot,batch,draft,{now=Date.now(),author,verdict=null,
   state.sourceOwners??={};
   const owner=state.sourceOwners[batch.sessionId];
   if(owner&&owner.workspaceId!==(batch.workspaceId??'primary'))throw Error('SESSION_ID_CONFLICT: source owner changed');
-  state.sourceOwners[batch.sessionId]={workspaceId:batch.workspaceId??'primary',platform:'dsh'};
+  state.sourceOwners[batch.sessionId]={workspaceId:batch.workspaceId??'primary',platform:batch.platform??'dsh'};
   const supplement=validateSupplement(state,batch);
   const ahead=!supplement&&!followsRange(before,batch);
   if(ahead&&(!predecessor||batch.fromSeq<=before.throughSeq||!followsRange(predecessor,batch)))throw Object.assign(Error('STALE source range'),{code:'STALE'});
@@ -370,24 +530,24 @@ export function reduce(snapshot,batch,draft,{now=Date.now(),author,verdict=null,
   for(const e of draft.events){
     if(!e.memory)continue;
     const id=eventId(batch,e,snapshot.reflections?.events),incident=groupId(batch,e);
-    const time=batch.messages.find(m=>m.seq===e.citations[0].seq).time;
-    if(!Number.isFinite(time))throw Error('evidence time missing');
+    const time=evidenceClock(batch,e.citations);
     if(entries.some(x=>x.id===id))continue;                      // 同一范围重放：这条证据就是那一批
     const evidenceAt=localIso(time),{attitude,topics,...memory}=e.memory;
     const versions=entries.filter(x=>x.incidentId===incident);
-    const base={createdAt:iso,lastSeen:iso,lastPickedAt:null,selectedCount:0,mentions:[evidenceAt],repeats:0,lastEvidenceAt:evidenceAt,directionTrail:[memory.direction],occurredAt:evidenceAt,sourceSession:batch.sessionId,sourceWorkspace:batch.workspaceId??'primary',sourceProject:batch.projectId??null,sourcePlatform:'dsh',sourceRange:{fromSeq:batch.fromSeq,throughSeq:batch.throughSeq,prefixHash:batch.prefixHash},incidentId:incident,citations:e.citations,topics:Array.isArray(topics)&&topics.length?topics:null,author};
+    const base={createdAt:iso,lastSeen:evidenceAt,lastPickedAt:null,selectedCount:0,mentions:[evidenceAt],repeats:0,lastEvidenceAt:evidenceAt,directionTrail:[memory.direction],occurredAt:evidenceAt,sourceSession:batch.sessionId,sourceWorkspace:batch.workspaceId??'primary',sourceProject:batch.projectId??null,sourcePlatform:batch.platform??'dsh',sourceRange:{fromSeq:batch.fromSeq,throughSeq:batch.throughSeq,prefixHash:batch.prefixHash},incidentId:incident,citations:e.citations,topics:Array.isArray(topics)&&topics.length?topics:null,author};
     if(!versions.length){entries.push(admitAnchors({id,...memory,...base,attitudeVersion:1},draft,verdict,{libraryId:batch.libraryId}));continue;}
     // A historical supplement is no new mention or current change of attitude.
     // Its added evidence remains in the separate receipt/reflection event.
     if(supplement)continue;
     // 真实重提：推进最新版本的提及元数据，不碰正文、方向和历史时刻。
     const latest=latestVersion(versions);
-    mention(latest,{time,at:iso,batchId:batch.id});
+    // Older evidence stays in reflection history and the receipt. It cannot promote an obsolete revision.
+    if(!mention(latest,{time,at:localIso(Math.max(time,msOf(latest.lastSeen))),batchId:batch.id}))continue;
     // 同事件的新态度独立存档：不覆盖、不合成旧版本，正文与方向都保留原文。
     // 模型显式声明优先；省缺时只在方向发生变化时判为新态度，避免措辞微调刷出版本。
     const changed=attitude==='changed'||(attitude===undefined&&latest.direction!==memory.direction);
     if(!changed)continue;
-    entries.push(admitAnchors({id,...memory,...base,attitudeVersion:(latest.attitudeVersion??1)+1,revisionOf:latest.id},draft,verdict,{libraryId:batch.libraryId}));
+    entries.push(admitAnchors({id,...memory,...base,attitudeVersion:(latest.attitudeVersion??1)+1,revisionOf:latest.id,directionTrail:[...(latest.directionTrail??[latest.direction]),memory.direction]},draft,verdict,{libraryId:batch.libraryId}));
   }
   if(!supplement){
     const handled=new Set(draft.events.filter(e=>e.memory).map(e=>groupId(batch,e)));
@@ -431,7 +591,7 @@ export function reduce(snapshot,batch,draft,{now=Date.now(),author,verdict=null,
   const seed=parseInt(hash(batch.id).slice(0,8),16);
   const ownerLibrary=snapshot.ownerLibrary!==false&&batch.transport?.kind!=='qq-channel'&&!batch.transport?.group;
   const traits=ownerLibrary?activeTraits(reflections):[];
-  const {view,shards,selection,picked}=composeView({entries,now,seed,countPicks:true,granularity:snapshot.representations,libraryId:batch.libraryId,traits,ownerLibrary,groupNames:snapshot.groupNames});
+  const {view,shards,selection,picked}=composeView({entries,now,seed,countPicks:true,granularity:snapshot.representations,libraryId:batch.libraryId,traits,ownerLibrary,groupNames:snapshot.groupNames,contextPins:snapshot.contextPins});
   state.lastSelection={batchId:batch.id,at:iso,seed,ids:picked.map(p=>p.entry.id??null),diagnostics:selection.diagnostics};
   return {files:{'库/②模糊/条目.jsonl':entries.map(e=>JSON.stringify(e)).join('\n')+(entries.length?'\n':''),'库/②模糊/②模糊.md':renderView(view,now),'_状态/适应层.md':adaptation(snapshot.adaptation,reflections),'_状态/关系.json':json(relation),'_状态/运行时/reflections.json':json(reflections),'_状态/运行时/state.json':json(state)},view,shards,cursor:state.cursors[batch.sessionId]};
 }

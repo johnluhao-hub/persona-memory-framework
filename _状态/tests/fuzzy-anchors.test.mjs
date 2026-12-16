@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {validateAnchors,validateAnchorDecision,anchorPreview,anchorReviewTargets,admitAnchors,anchoredEntry,ANCHOR_DRAFT_SCHEMA,ANCHOR_DRAFT_GUIDE,ANCHOR_REVIEW_GUIDE} from '../tools/runtime/fuzzy-anchors.mjs';
 import {memoryCommand,formatMemory} from '../tools/memory-management.mjs';
 import {validateDraft,reduce,composeView} from '../tools/runtime/domain.mjs';
-import {validateVerdict,validateGroundedVerdict} from '../tools/runtime/maintenance-output.mjs';
+import {REVIEW_CONTRACT,validateVerdict,validateGroundedVerdict} from '../tools/runtime/maintenance-output.mjs';
 import {runMaintenancePhase} from '../tools/runtime/maintenance-flow.mjs';
 import {DRAFT_SYSTEM,REVIEW_SYSTEM} from '../tools/runtime/prompts.mjs';
 import {semanticHash,emptyRepresentations,decorateEntries,resolveExpression,publicExpression,planReconstruction,pinnedAnchorView} from '../tools/runtime/reconstruction.mjs';
@@ -10,7 +10,7 @@ import {topicalScore,renderPlan} from '../tools/runtime/view.mjs';
 import {makeTopicScorer} from '../tools/memory-select.mjs';
 import {initialize,discover,drain,status,retry} from '../tools/runtime/scheduler.mjs';
 import {STRICT_MAINTENANCE_JSON} from '../tools/runtime/maintenance-policy.mjs';
-import {setReconstruction,setWarmOverride,setAnchorTier,reconstructionStatus,drainReconstruction} from '../tools/runtime/reconstruction-jobs.mjs';
+import {setReconstruction,setWarmOverride,setAnchorTier,setAnchorTiers,reconstructionStatus,drainReconstruction} from '../tools/runtime/reconstruction-jobs.mjs';
 import {commit,published,recover,locateEntry,locateByTopic,locateShard} from '../tools/runtime/transaction.mjs';
 import {defaultRelation} from '../tools/relation.mjs';import {projectKey} from '../tools/film-connect.mjs';
 import {json,hash,readJson,config} from '../tools/runtime/storage.mjs';
@@ -449,7 +449,7 @@ test('a keyword approval cached before commit needs fresh proof while an existin
 });
 test('a complete current-protocol acceptance cache still recovers from interruption without repeating the review',async()=>{
  const f=fixture(),b=verifyBatch(readJson(f.dir+'/evidence.json'),config(f.root)),d=currentDraft();
- const accepted={reviewContract:'short-hook-v1',prefixHash:b.prefixHash,evidenceHash:hash(json(b)),draftHash:hash(json(d)),draft:d,verdict:keywordVerdict(),attempt:'interrupted-after-new-acceptance'};
+ const accepted={reviewContract:REVIEW_CONTRACT,prefixHash:b.prefixHash,evidenceHash:hash(json(b)),draftHash:hash(json(d)),draft:d,verdict:keywordVerdict(),attempt:'interrupted-after-new-acceptance'};
  fs.writeFileSync(f.dir+'/accepted.json',json(accepted));const raw=fs.readFileSync(f.dir+'/accepted.json');
  await drain(f.root,{author,now:()=>NOW,generate:async()=>assert.fail('valid cache must not regenerate'),review:async()=>assert.fail('valid cache must not re-review')});
  assert.equal(entries(f.root).length,1);assert.equal(status(f.root).pending.length,0);assert.deepEqual(fs.readFileSync(f.dir+'/accepted.json'),raw);
@@ -507,4 +507,34 @@ test('an uncommitted old long hold is regenerated and cannot be approved as new 
  assert.equal(calls,1);assert.equal(entries(f.root).length,0);
  await drain(f.root,{author,generatedDraftSchema:ANCHOR_DRAFT_SCHEMA,now:()=>pending.nextAt+1,generate:async()=>currentDraft(),review:verdict});
  assert.equal(entries(f.root).length,1);assert.deepEqual(fs.readFileSync(f.source),raw);
+});
+
+test('bulk archive verifies every legacy hash first, commits once and restores only its own decisions',()=>{
+ const {root}=fixture(),ledger='库/②模糊/条目.jsonl',markdown='库/②模糊/②模糊.md',store=root+'/库/②模糊/派生.json';
+ const rows=['模拟排障甲','模拟排障乙','一起吃饭'].map((text,i)=>({id:'legacy-'+i,text,incidentId:'incident-'+i,type:'shi',arousal:'中',direction:'中',createdAt:new Date().toISOString(),lastSeen:new Date().toISOString()}));
+ const contents=rows.map(e=>JSON.stringify(e)).join('\n')+'\n';
+ commit(root,{key:'synthetic-seed',changes:{[ledger]:contents}});
+ const request=rows.slice(0,2).map(e=>({entryId:e.id,sourceHash:semanticHash(e),tier:'hidden',expectedDecisionId:null}));
+ const options={author,libraryId:config(root).libraryId,reason:'synthetic bulk withdrawal'},before=fs.readFileSync(store);
+ assert.equal(setAnchorTiers(root,request,{...options,preview:true}).commitId,null);
+ assert.throws(()=>setAnchorTiers(root,[request[0],request[0]],options),/unique/);
+ assert.throws(()=>setAnchorTiers(root,request,{...options,libraryId:'elsewhere'}),/mismatch/);
+ assert.throws(()=>setAnchorTiers(root,[request[0],{...request[1],sourceHash:'a'.repeat(64)}],options),/mismatch/);
+ assert.deepEqual(fs.readFileSync(store),before);
+ const {commitId,results}=setAnchorTiers(root,request,options);
+ assert.ok(commitId);assert.equal(results.length,2);
+ assert.equal(readJson(store).anchorTierHistory.length,2);
+ const staticText=fs.readFileSync(root+'/'+markdown,'utf8'),b=published(root);
+ assert.match(staticText,/> 视图时刻：\d{4}-\d{2}-\d{2} \d{2}:\d{2} \([^)]+\)/u);
+ assert.doesNotMatch(b.files[markdown],/视图时刻/u);
+ assert.equal(b.viewRender.budgetChars,800);
+ assert.equal(b.view.items.length,1);assert.equal(b.view.items[0].entryId,rows[2].id);
+ assert.doesNotMatch(JSON.stringify(b.view)+staticText,/模拟排障/u);
+ for(const e of rows.slice(0,2))assert.throws(()=>locateEntry(root,b,e.id),{code:'NOT_FOUND'});
+ assert.throws(()=>setAnchorTiers(root,request,options),/decision changed/);
+ const restore=results.map(r=>({entryId:r.entryId,sourceHash:r.sourceHash,tier:null,restoreHidden:true,expectedDecisionId:r.decisionId}));
+ setAnchorTiers(root,restore,options);
+ assert.equal(readJson(store).anchorTierHistory.length,4);
+ assert.equal(published(root).view.items.length,3);
+ assert.equal(fs.readFileSync(root+'/'+ledger,'utf8'),contents);
 });

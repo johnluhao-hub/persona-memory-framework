@@ -56,7 +56,7 @@ test('allowlist build ships zero live history and passes all existing runtime re
   assert.equal(validation.status, 'passed'); assert.equal(validation.regression.exitCode, 0);
   assert.ok(validation.regression.tests>26); assert.equal(validation.regression.passed, validation.regression.tests);
   for(const f of ['_状态/tests/runtime.test.mjs','_状态/tests/source-provenance.test.mjs','_状态/tests/handoff.test.mjs','_状态/tools/handoff.mjs','_状态/04-元规则/工作交接.md','平台适配/DSH/persona-runtime/index.mjs'])assert.ok(fs.existsSync(path.join(out,f)));
-  for(const f of ['_状态/tests/platform.test.mjs','_状态/tests/persona-wiring.test.mjs','_状态/tools/runtime/film-sync.mjs','平台适配/通用/session-start.mjs','平台适配/通用/install.mjs','平台适配/通用/接入说明.md'])assert.ok(fs.existsSync(path.join(out,f)));
+  for(const f of ['_状态/tests/platform.test.mjs','_状态/tests/persona-wiring.test.mjs','_状态/tools/runtime/film-sync.mjs','平台适配/通用/session-start.mjs','平台适配/通用/sync-runtime.mjs','平台适配/通用/install.mjs','平台适配/通用/接入说明.md'])assert.ok(fs.existsSync(path.join(out,f)));
   assert.match(fs.readFileSync(path.join(out,'AGENTS.md.frozen'),'utf8'),/索引不可用/);
   assert.ok(!fs.existsSync(path.join(out,'_状态/runtime-config.json')));assert.ok(!fs.existsSync(path.join(out,'_状态/运行时')));
   assert.equal(hash(path.join(src, '_状态/tools/relation.mjs')), hash(path.join(out, '_状态/tools/relation.mjs')));
@@ -69,8 +69,12 @@ test('allowlist build ships zero live history and passes all existing runtime re
   const manual=fs.readFileSync(path.join(out,'平台适配/DSH/运行时使用说明.md'),'utf8');
   const notes=fs.readFileSync(path.join(out,'NOTES.md'),'utf8');
   for(const doc of [readme,guide,manual,notes]){
-    for(const term of ['jingyu','【此刻状态】','aboutYou','两次独立反证','群聊按需独审','真人重提','常驻防刷屏','6 小时','ACT-R','--apply --preview'])assert.ok(doc.includes(term),term);
+    for(const term of ['jingyu','【此刻状态】','aboutYou','两次独立反证','群聊按需独审','真人重提','常驻防刷屏','6 小时','12 小时','视图时刻','800 个 Unicode','botMemberIds','sync-runtime.mjs','ACT-R','--apply --preview'])assert.ok(doc.includes(term),term);
   }
+  const sync='平台适配/通用/sync-runtime.mjs';
+  assert.equal(hash(path.join(src,sync)),hash(path.join(out,sync)));
+  const {syncPlan}=await import(pathToFileURL(path.join(out,sync)).href);
+  const preview=syncPlan(src,out);assert.equal(preview.changed.length,0);assert.ok(preview.count>0);
   const {initialReflections}=await import(pathToFileURL(path.join(out,'_状态/tools/runtime/domain.mjs')).href);
   assert.deepEqual(initialReflections().aboutYou,{});
   assert.ok(readme.includes('实际说话人')||readme.includes('真实成员行'));

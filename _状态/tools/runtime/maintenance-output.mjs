@@ -1,8 +1,8 @@
 import {validateAnchors} from './fuzzy-anchors.mjs';
 import {hash} from './storage.mjs';
-import {citationCatalog,groupQuoteLines,literalQuoteSources} from './source-provenance.mjs';
+import {citationCatalog,groupQuoteLines,literalQuoteSources,eventTimeIssues} from './source-provenance.mjs';
 export {citationCatalog};
-import {timelessMemoryIssues} from '../time-word.mjs';
+
 // Only machine-generated categories and field locations enter a staged retry.
 // Raw candidate wording and unverified reviewer accusations stay in the audit.
 export function stagedGenerationIssue(error){
@@ -36,10 +36,10 @@ export function stagedGenerationIssue(error){
 }
 // Concrete feedback from the previous candidate, never a repaired candidate or
 // an inferred relationship decision. The normal gates and review still decide.
-export function generationRepairGuide(previousDraft){
+export function generationRepairGuide(previousDraft,batch){
   const issues=[],relation=previousDraft?.relation;
   if(Number.isFinite(relation?.delta)&&relation.delta!==0&&(!Array.isArray(relation.citations)||!relation.citations.length))issues.push({path:'relation.citations',code:'NONZERO_RELATION_REQUIRES_EVIDENCE',delta:relation.delta,rule:'Supply at least one literal current-user citation supporting this relationship change. Event citations are not inherited. Use a current citationCatalog quoteRef or exact quote. Do not force delta=0 merely to pass; determine delta from evidence and preserve the original review standard.'});
-  for(const [i,event] of (Array.isArray(previousDraft?.events)?previousDraft.events:[]).entries())for(const issue of timelessMemoryIssues(event?.memory,'events['+i+'].memory'))issues.push({...issue,code:'TIMELESS_MEMORY_REQUIRED',rule:'Rewrite this narrative field while preserving the event meaning, actor, negation and attitude. For discussion ABOUT date wording, describe the mistaken interpretation of a relative date, without repeating the unquoted relative-time token. Preserve citations.quote and original messages verbatim. Do not drop the event just to pass.'});
+  for(const [i,event] of (Array.isArray(previousDraft?.events)?previousDraft.events:[]).entries())for(const issue of eventTimeIssues(batch,event,'events['+i+'].memory'))issues.push({...issue,code:'TIMELESS_MEMORY_REQUIRED',rule:'Rewrite this narrative field while preserving the event meaning, actor, negation and attitude. For discussion ABOUT date wording, describe the mistaken interpretation of a relative date, without repeating the unquoted relative-time token. Preserve citations.quote and original messages verbatim. Do not drop the event just to pass.'});
   for(const [i,o] of (Array.isArray(previousDraft?.observations)?previousDraft.observations:[]).entries())if(o&&typeof o==='object'&&typeof o.reminded!=='boolean')issues.push({path:'observations['+i+'].reminded',code:'EXPLICIT_REMINDER_BOOLEAN_REQUIRED',rule:'Supply an explicit JSON boolean true or false from actual reminder evidence, even for not-assessed. Never coerce, default or erase real counterevidence to pass.'});
   return issues;
 }
@@ -159,18 +159,81 @@ export function parseMaintenanceOutput(text,kind){
   }
 }
 
-export const REVIEW_CONTRACT='short-hook-v1';
+export const REVIEW_CONTRACT='risk-routed-tiers-v3';
 
 export const GROUP_MACHINE_REASON='Group draft admitted by machine checks; no independent review required.';
 
 export const MAIN_MACHINE_REASON='Main library routine draft admitted by machine checks; no independent review required.';
 
-function mainNeedsReview(draft){
+// Treat a possible action or correction in either impression as a reason to ask for review.
+function impressionNeedsReview(a){
+  return [a?.attitude,a?.keywords?.attitude].some(t=>t&&(
+    /亲手|贴(?:了|进|上|好)|陪[他她你]|替[他她你](?:做|办|问|写|去|买|记|说|跑)|约[他她你]|一起(?:去|逛|散步)|答应|承诺|约好|交付|保证替|算岔|算错|看错|理解错|搞错|讲错|误解了|发(?:了|过|给|出|送|完)|已经把|办好了|帮忙|订票|预订|预约|下单|提交|寄出|做完|写完|改完|传完|完成了|删掉|记错|改口|纠正|弄错|认错|更正|说错|答错|\b(?:promised|delivered|sent|booked)\b/iu.test(t)||
+    /(?:我|咱|本鱼|本鲸|本人|助手|\b(?:I|we)\b).{0,32}(?:帮|替|给他|给她|已经|曾经|过了|发出|发给|发送|寄出|预约|预订|下单|提交|完成|处理|做完|做了|去了|去过|写了|查了|改了|说过|看过|陪他|帮他|帮她|回复|提醒|送了|传了|删了|加了|交了)/iu.test(t)));
+}
+// A citation belongs to its own seq (and, in an aggregate, its own member).
+// A snippet of a conditional or a quotation cannot establish a polarity.
+function preference(t){
+  const x=/^(?:最|很|特别|非常|真的)?(喜欢|喜爱|不喜欢|讨厌|厌恶|反感|爱吃|不爱吃|偏爱|更喜欢)([\p{L}\p{N}]{1,24})[。！!]?$/u.exec(t);
+  if(!x||/如果|除非|其实|才怪|不过|但是|还是|并非|之前|以后|从前|[吗呢谁么]/u.test(x[2]))return null;
+  return {object:x[2],positive:['喜欢','喜爱','爱吃','偏爱','更喜欢'].includes(x[1])};
+}
+function preferenceSource(batch,c){
+  if(typeof c?.quote!=='string'||!c.quote.trim().startsWith('我'))return null;
+  const fact=preference(c.quote.trim().slice(1));if(!fact)return null;
+  const group=batch.transport?.group===true,m=batch.messages?.find(row=>row.seq===c.seq&&row.role==='user');
+  if(!m)return {uncertain:true};
+  let utterance=m.text,subject='他';
+  if(group){
+    const rows=groupQuoteLines(batch,c);
+    if(rows.length!==1)return {uncertain:true};
+    const row=rows[0],speaker=m.speakers[Number(row.speakerRef.split('.s')[1])];
+    subject=row.speakerName;utterance=speaker?.text;
+    if(!subject||speaker?.speakerId!==row.speakerId)return {uncertain:true};
+  }
+  const words=t=>t?.trim().replace(/[。！!]$/u,'');
+  return words(utterance)===words(c.quote)?{subject,fact}:{uncertain:true};
+}
+function preferenceClaims(a,subject){
+  return [['event',a.event],['warm',a.warm],['keywords.event',a.keywords.event],...a.details.map((d,k)=>['details['+k+']',d])].map(([key,t])=>{
+    const wording=t.startsWith(subject)?t.slice(subject.length).replace(/^说/u,''):t;
+    return {key,text:t,expressed:preference(wording)};
+  });
+}
+// Review uncertainty or an added deed. Free impressions are never selected
+// from a dictionary. Only a proven reversal survives as a hard rejection.
+function evidenceRisk(batch,{memory:m,citations}){
+  const a=m.anchors;
+  if(!m.evidence||a?.schema!==2||!a.keywords||!citations?.length||impressionNeedsReview(a))return true;
+  if(citations.length!==1)return false;
+  const source=preferenceSource(batch,citations[0]);
+  if(!source)return false;
+  if(source.uncertain)return true;
+  const {subject,fact}=source;
+  return preferenceClaims(a,subject).some(({expressed,text})=>
+    (expressed&&(expressed.object!==fact.object||expressed.positive!==fact.positive))||
+    !text.includes(fact.object)||/买|售|签收|送达|已经|后来|交付|订购|拿到|去了|还[有要]|另外|[，,、]还/u.test(text.replace(fact.object,'')));
+}
+export function assertPreferenceConsistency(batch,draft){
+  for(const [i,e] of draft.events.entries()){
+    const a=e.memory?.anchors;
+    if(a?.schema!==2||e.citations?.length!==1)continue;
+    const source=preferenceSource(batch,e.citations[0]);if(!source||source.uncertain)continue;
+    const {subject,fact}=source;
+    for(const {key,expressed} of preferenceClaims(a,subject)){
+      if(expressed&&expressed.object===fact.object&&expressed.positive!==fact.positive)
+        throw Object.assign(Error('events['+i+'].memory.anchors.'+key+': preference contradicts the complete human statement; preserve the original speaker and polarity or omit the unsupported claim'),{code:'REVISION'});
+    }
+  }
+}
+
+
+function mainNeedsReview(batch,draft){
   if(draft.schema!==3||draft.relation?.delta!==0||draft.patterns?.length||draft.observations?.length||draft.aboutYou?.length)return true;
-  return draft.events.some(({memory:m})=>{
+  return draft.events.some(({memory:m,citations})=>{
     if(!m)return false;
     if(m.attitude==='same'||m.attitude==='changed'||!m.evidence||m.evidence.confirmed===true||m.evidence.corrected===true)return true;
-    const a=m.anchors;if(!a||a.schema!==2)return true;
+    const a=m.anchors;if(evidenceRisk(batch,{memory:m,citations}))return true;
     const facts=[a.event,...a.details,a.warm,a.keywords.event].join('\n');
     // Uncertain first-person factual agency is routed to review. The user's own quoted speech is distinct.
     const narration=facts.replace(/“[^”\n]*”|「[^」\n]*」|‘[^’\n]*’|"[^"\n]*"/gu,'').replace(/(他|她|用户|主人)(?:曾经|刚刚|又)?(?:告诉|提醒|询问|问|送给|送|给)我/gu,'$1').replace(/(他|她|用户|主人)(?:跟|对|向)我(?=[说讲提聊])/gu,'$1');
@@ -182,10 +245,13 @@ function mainNeedsReview(draft){
 
 // Routing after validation. Group admission retains its own speaker checks.
 export function needsIndependentReview(batch,draft,{personaText='',personaPresets=[]}={}){
-  if(!batch.transport||batch.transport.kind==='qq-owner-private')return mainNeedsReview(draft);
+  if(!batch.transport||batch.transport.kind==='qq-owner-private')return mainNeedsReview(batch,draft);
   if(batch.transport.kind!=='qq-channel'||batch.transport.group!==true)return true;
   const memories=draft.events.filter(e=>e.memory);
   if(!memories.length)return false;
+  // A real member's quote is necessary, but a bot's nearby story may still
+  // be misattributed. Keep independent semantic review for this mixed case.
+  if(batch.messages.some(m=>m.contextOnly||m.speakers?.some(s=>s.contextOnly)))return true;
   const aliases=['deepseek',...personaPresets,
     personaText.match(/^#\s*(?:角色卡\s*[:：]\s*)?([^\n（(｜|:：]+)/mu)?.[1],
     personaText.match(/(?:你是|你的名字是)\s*([\p{L}\p{N}_-]+)/u)?.[1]];
@@ -195,6 +261,7 @@ export function needsIndependentReview(batch,draft,{personaText='',personaPreset
   const sources=messages.flatMap(m=>literalQuoteSources(m,{group:true}));
   for(const {memory,citations} of memories){
     const a=memory.anchors,flags=memory.evidence;
+    if(evidenceRisk(batch,{memory,citations}))return true;
     if(flags.hasOutcome||flags.confirmed||flags.corrected||memory.attitude==='same'||memory.attitude==='changed')return true;
     const facts=(a?[a.event,...a.details,a.warm,a.keywords?.event]:[memory.text]).filter(Boolean).join('\n');
     const narration=facts.replace(/“[^”\n]*”|「[^」\n]*」|‘[^’\n]*’|"[^"\n]*"/gu,'');
